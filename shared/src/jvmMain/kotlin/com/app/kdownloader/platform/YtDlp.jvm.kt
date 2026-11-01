@@ -117,7 +117,12 @@ actual fun ytDlpDownload(request: DownloadRequest): Flow<DownloadEvent> = channe
 
     val ffmpeg = resolveFfmpeg()
     val normalized = request.copy(outputDirectory = directory)
-    val command = buildYtDlpArgs(executable, normalized, ffmpeg != null, ffmpeg)
+    val command = buildYtDlpArgs(
+        executable = executable,
+        request = normalized,
+        ffmpegAvailable = ffmpeg != null,
+        ffmpegLocation = explicitFfmpegLocation(ffmpeg),
+    )
     send(DownloadEvent.Log("$ ${command.joinToString(" ")}"))
 
     val process = try {
@@ -350,6 +355,16 @@ private fun resolveFfmpeg(): String? {
     ensureExecutableCopy(ffmpegExecutableName())?.let { return it.absolutePath }
     return if (executableRuns("ffmpeg", "-version")) "ffmpeg" else null
 }
+
+/**
+ * Value for `--ffmpeg-location`, or `null` when ffmpeg was found through `PATH`.
+ *
+ * yt-dlp treats the option as a filesystem path: `--ffmpeg-location ffmpeg` does not resolve
+ * `PATH` and makes yt-dlp warn "location does not exist! Continuing without ffmpeg", disabling
+ * conversions instead of using the system binary.
+ */
+internal fun explicitFfmpegLocation(resolved: String?): String? =
+    resolved?.takeIf { File(it).isFile }?.let { File(it).absolutePath }
 
 private fun configuredYtDlp(): String? =
     System.getenv("YT_DLP_PATH")?.trim()?.takeIf { it.isNotEmpty() }?.let { configured ->

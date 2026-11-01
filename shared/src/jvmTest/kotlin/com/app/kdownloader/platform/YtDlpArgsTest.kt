@@ -3,6 +3,7 @@ package com.app.kdownloader.platform
 import java.io.File
 import kotlin.test.Test
 import kotlin.test.assertEquals
+import kotlin.test.assertNull
 import kotlin.test.assertTrue
 
 /**
@@ -89,5 +90,17 @@ class YtDlpArgsTest {
             .forEach { flag ->
                 assertEquals(1, args.count { it == flag }, "$flag should appear once: $args")
             }
+    }
+
+    @Test
+    fun onlyPinsFfmpegWhenTheResolvedPathExists() {
+        val bundled = File.createTempFile("kdownloader-ffmpeg", ".bin").apply { deleteOnExit() }
+
+        assertEquals(bundled.absolutePath, explicitFfmpegLocation(bundled.absolutePath))
+        assertNull(explicitFfmpegLocation(null))
+        assertNull(explicitFfmpegLocation("/definitely/not/here/ffmpeg"))
+        // A bare "ffmpeg" means "found on PATH": yt-dlp would treat it as a missing file and
+        // disable ffmpeg, so it must not be forwarded as --ffmpeg-location.
+        assertNull(explicitFfmpegLocation("ffmpeg"))
     }
 }

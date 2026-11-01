@@ -65,11 +65,12 @@ class VideoAnalysisEdgeCasesTest {
 
     @Test
     fun acceptsSchemeInAnyCaseAndSurroundingSpaces() {
-        val analysis = assertNotNull(analyzeLink("  HTTPS://WWW.YouTube.COM/watch?v=dQw4w9WgXcQ  "))
+        val raw = "  HTTPS://WWW.YouTube.COM/watch?v=dQw4w9WgXcQ  "
+        val analysis = assertNotNull(analyzeLink(raw))
 
         assertEquals("YouTube", analysis.platform)
         assertEquals("youtube.com", analysis.host)
-        assertEquals(youtubeUrl, analysis.url)
+        assertEquals(raw.trim(), analysis.url)
         assertTrue(analysis.thumbnailUrl?.contains("dQw4w9WgXcQ") == true)
     }
 

@@ -39,14 +39,33 @@ compose.desktop {
 
         nativeDistributions {
             targetFormats(TargetFormat.Dmg, TargetFormat.Msi, TargetFormat.Deb)
-            packageName = "com.app.kdownloader"
+            // jpackage derives the launcher/app name from `packageName`: without this the Windows
+            // installer produced `com.app.kdownloader.exe` and a `com.app.kdownloader` shortcut.
+            packageName = "KDownloader"
             packageVersion = distributionVersion
             // `common/` is copied into every package; the runtime reads it through the
             // `compose.application.resources.dir` system property.
             appResourcesRootDir.set(downloadDesktopTools.flatMap { it.outputDir })
 
-            linux { iconFile.set(project.file("icons/icon.png")) }
-            windows { iconFile.set(project.file("icons/icon.ico")) }
+            linux {
+                iconFile.set(project.file("icons/icon.png"))
+                // Keep the Debian package id unchanged (it must stay lowercase) while the
+                // launcher and menu entry use the `KDownloader` name above.
+                packageName = "com.app.kdownloader"
+                // Compose defaults this to false, so .deb installs added no application entry.
+                shortcut = true
+            }
+            windows {
+                iconFile.set(project.file("icons/icon.ico"))
+                // Both default to false in Compose, which is why the MSI installed no desktop
+                // shortcut nor Start-menu entry.
+                shortcut = true
+                menu = true
+                menuGroup = "KDownloader"
+                // Stable identity so later MSIs upgrade this installation instead of installing
+                // a second copy side by side. Must never change once released.
+                upgradeUuid = "bd810b99-1efb-4a15-b345-aa270de67032"
+            }
             macOS { iconFile.set(project.file("icons/icon.icns")) }
         }
     }
