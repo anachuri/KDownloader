@@ -28,7 +28,11 @@ internal fun describeYtDlpFailure(errors: List<String>, fallback: String?): Stri
             "El sitio cambió su web y esta versión de yt-dlp todavía no puede extraer el vídeo. " +
                 "Actualiza yt-dlp; si ya es la última versión, el sitio aún no está soportado."
 
-        raw.contains("deleted or geo-restricted", ignoreCase = true) ->
+        raw.contains("deleted or geo-restricted", ignoreCase = true) ||
+            raw.contains("not available in your country", ignoreCase = true) ||
+            raw.contains("not available in your region", ignoreCase = true) ||
+            raw.contains("not made this video available in your country", ignoreCase = true) ||
+            raw.contains("blocked in your country", ignoreCase = true) ->
             "El vídeo no existe, es privado o está bloqueado en tu región."
 
         raw.contains("Private video", ignoreCase = true) ||

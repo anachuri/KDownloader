@@ -89,8 +89,8 @@ fun analyzeLink(
         .substringBefore('/')
         .substringBefore('?')
         .substringBefore('#')
-        .removePrefix("www.")
         .lowercase()
+        .removePrefix("www.")
     if (host.isBlank() || !host.contains('.')) return null
 
     val platform = platformName(host, url)
@@ -257,16 +257,24 @@ private fun bitrateFromBytes(bytes: Long?, seconds: Int?): Int? {
 }
 
 private fun platformName(host: String, url: String): String = when {
-    host.endsWith("youtube.com") || host == "youtu.be" -> "YouTube"
-    host.endsWith("vimeo.com") -> "Vimeo"
-    host.endsWith("tiktok.com") -> "TikTok"
-    host.endsWith("instagram.com") -> "Instagram"
-    host.endsWith("facebook.com") || host == "fb.watch" -> "Facebook"
-    host.endsWith("x.com") || host.endsWith("twitter.com") -> "X"
-    host.endsWith("dailymotion.com") || host == "dai.ly" -> "Dailymotion"
+    host.matchesDomain("youtube.com") || host == "youtu.be" -> "YouTube"
+    host.matchesDomain("vimeo.com") -> "Vimeo"
+    host.matchesDomain("tiktok.com") -> "TikTok"
+    host.matchesDomain("instagram.com") -> "Instagram"
+    host.matchesDomain("facebook.com") || host == "fb.watch" -> "Facebook"
+    host.matchesDomain("x.com") || host.matchesDomain("twitter.com") -> "X"
+    host.matchesDomain("dailymotion.com") || host == "dai.ly" -> "Dailymotion"
     isImageUrl(url) -> "Imagen"
     else -> host.substringBefore('.').replaceFirstChar { it.uppercase() }
 }
+
+/**
+ * True for [domain] itself or a subdomain of it.
+ *
+ * A plain `endsWith(domain)` would label `dropbox.com` or `netflix.com` as "X" because both end in
+ * `x.com`; requiring the dot boundary keeps only real subdomains.
+ */
+private fun String.matchesDomain(domain: String): Boolean = this == domain || endsWith(".$domain")
 
 private fun titleFor(platform: String, host: String): String = when (platform) {
     "YouTube" -> "Cargando titulo..."
