@@ -29,6 +29,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -58,6 +59,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
@@ -81,6 +83,7 @@ import com.app.kdownloader.platform.DownloadEvent
 import com.app.kdownloader.platform.DownloadRequest
 import com.app.kdownloader.platform.YT_DLP_UNSUPPORTED_MESSAGE
 import com.app.kdownloader.platform.YtDlpInfo
+import com.app.kdownloader.platform.clipboardLinkToOffer
 import com.app.kdownloader.platform.defaultDownloadDirectory
 import com.app.kdownloader.platform.fetchImageBytes
 import com.app.kdownloader.platform.fetchVideoMetadata
@@ -140,15 +143,29 @@ fun KDownloaderScreen() {
     val contentScrollState = rememberScrollState()
     val windowInfo = LocalWindowInfo.current
 
-    fun pasteClipboardLinkIfEmpty() {
-        if (url.isNotBlank() || analysis != null) return
-        val clipboardUrl = readClipboardUrl() ?: return
-        url = clipboardUrl
-        if (error != null) error = null
+    // Clipboard suggestion (Android-only: readClipboardUrl returns null on the other targets).
+    // The dialog is never opened while the field is focused, so a manual long-press paste is
+    // never interrupted.
+    var isLinkFieldFocused by remember { mutableStateOf(false) }
+    var clipboardLink by remember { mutableStateOf<String?>(null) }
+    var offeredClipboardLink by remember { mutableStateOf<String?>(null) }
+
+    fun offerClipboardLink() {
+        val link = clipboardLinkToOffer(
+            readClipboard = { readClipboardUrl() },
+            currentUrl = url,
+            lastOfferedUrl = offeredClipboardLink,
+            fieldFocused = isLinkFieldFocused,
+            hasAnalysis = analysis != null,
+        ) ?: return
+        offeredClipboardLink = link
+        clipboardLink = link
     }
 
     LaunchedEffect(windowInfo.isWindowFocused) {
-        if (windowInfo.isWindowFocused) pasteClipboardLinkIfEmpty()
+        // Also offers the link again when the app comes back to the foreground with the field
+        // still empty.
+        if (windowInfo.isWindowFocused) offerClipboardLink()
     }
 
     LaunchedEffect(Unit) {
@@ -260,6 +277,18 @@ fun KDownloaderScreen() {
         }
     }
 
+    clipboardLink?.let { link ->
+        ClipboardPasteDialog(
+            link = link,
+            onPaste = {
+                clipboardLink = null
+                url = link
+                if (error != null) error = null
+            },
+            onDismiss = { clipboardLink = null },
+        )
+    }
+
     Box(
         modifier = Modifier
             .fillMaxSize()
@@ -336,6 +365,7 @@ fun KDownloaderScreen() {
                                 loadingFormats = false
                             },
                             onAnalyze = { analyze(url) },
+                            onFieldFocusChange = { isLinkFieldFocused = it },
                         )
 
                         if (analysis == null && !isLoading && error == null) {
@@ -524,6 +554,7 @@ private fun SearchCard(
     onUrlChange: (String) -> Unit,
     onClear: () -> Unit,
     onAnalyze: () -> Unit,
+    onFieldFocusChange: (Boolean) -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -552,6 +583,7 @@ private fun SearchCard(
                             onUrlChange = onUrlChange,
                             onClear = onClear,
                             onAnalyze = onAnalyze,
+                            onFieldFocusChange = onFieldFocusChange,
                             modifier = Modifier.fillMaxWidth(),
                         )
                         Spacer(Modifier.height(10.dp))
@@ -569,6 +601,7 @@ private fun SearchCard(
                             onUrlChange = onUrlChange,
                             onClear = onClear,
                             onAnalyze = onAnalyze,
+                            onFieldFocusChange = onFieldFocusChange,
                             modifier = Modifier.weight(1f),
                         )
                         Spacer(Modifier.width(12.dp))
@@ -599,6 +632,7 @@ private fun LinkField(
     onUrlChange: (String) -> Unit,
     onClear: () -> Unit,
     onAnalyze: () -> Unit,
+    onFieldFocusChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
 ) {
     val keyboardController = LocalSoftwareKeyboardController.current
@@ -606,18 +640,8 @@ private fun LinkField(
 
     OutlinedTextField(
         value = url,
-        onValueChange = { newValue ->
-            val trimmed = newValue.trim()
-            val looksLikePaste = newValue.length > url.length + 1 &&
-                (trimmed.startsWith("http://", ignoreCase = true) ||
-                    trimmed.startsWith("https://", ignoreCase = true))
-            onUrlChange(newValue)
-            if (looksLikePaste) {
-                keyboardController?.hide()
-                focusManager.clearFocus()
-            }
-        },
-        modifier = modifier,
+        onValueChange = onUrlChange,
+        modifier = modifier.onFocusChanged { onFieldFocusChange(it.isFocused) },
         singleLine = true,
         shape = RoundedCornerShape(10.dp),
         placeholder = { Text("https://ejemplo.com/video") },
@@ -641,6 +665,51 @@ private fun LinkField(
                 onAnalyze()
             },
         ),
+    )
+}
+
+/**
+ * Asks before taking the link from the clipboard, so the app never overwrites what the user is
+ * typing or pasting by hand.
+ */
+@Composable
+private fun ClipboardPasteDialog(
+    link: String,
+    onPaste: () -> Unit,
+    onDismiss: () -> Unit,
+) {
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("Enlace en el portapapeles") },
+        text = {
+            Column {
+                Text("¿Quieres pegar este enlace?")
+                Spacer(Modifier.height(10.dp))
+                Surface(
+                    color = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                    shape = RoundedCornerShape(10.dp),
+                ) {
+                    Text(
+                        text = link,
+                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 3,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        },
+        confirmButton = {
+            TextButton(onClick = onPaste) {
+                Text("Pegar", fontWeight = FontWeight.SemiBold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text("Ahora no")
+            }
+        },
     )
 }
 

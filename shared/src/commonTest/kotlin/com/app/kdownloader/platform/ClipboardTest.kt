@@ -49,4 +49,85 @@ class ClipboardTest {
         assertNull(urlFromClipboardText(null))
         assertNull(urlFromClipboardText("   "))
     }
+
+    @Test
+    fun offersClipboardLinkWhenFieldIsEmpty() {
+        assertEquals(
+            "https://example.com/video",
+            clipboardLinkToOffer(
+                readClipboard = { "https://example.com/video" },
+                currentUrl = "",
+                lastOfferedUrl = null,
+                fieldFocused = false,
+                hasAnalysis = false,
+            ),
+        )
+    }
+
+    @Test
+    fun doesNotReadClipboardWhenFieldHasText() {
+        var reads = 0
+        val offer = clipboardLinkToOffer(
+            readClipboard = { reads++; "https://example.com/video" },
+            currentUrl = "https://example.com/otro",
+            lastOfferedUrl = null,
+            fieldFocused = false,
+            hasAnalysis = false,
+        )
+        assertNull(offer)
+        assertEquals(0, reads)
+    }
+
+    @Test
+    fun doesNotOfferWhileFieldIsFocused() {
+        var reads = 0
+        val offer = clipboardLinkToOffer(
+            readClipboard = { reads++; "https://example.com/video" },
+            currentUrl = "",
+            lastOfferedUrl = null,
+            fieldFocused = true,
+            hasAnalysis = false,
+        )
+        assertNull(offer)
+        assertEquals(0, reads)
+    }
+
+    @Test
+    fun doesNotOfferWhenAnalysisIsOnScreen() {
+        assertNull(
+            clipboardLinkToOffer(
+                readClipboard = { "https://example.com/video" },
+                currentUrl = "",
+                lastOfferedUrl = null,
+                fieldFocused = false,
+                hasAnalysis = true,
+            ),
+        )
+    }
+
+    @Test
+    fun doesNotOfferTheSameLinkTwice() {
+        assertNull(
+            clipboardLinkToOffer(
+                readClipboard = { "https://example.com/video" },
+                currentUrl = "",
+                lastOfferedUrl = "https://example.com/video",
+                fieldFocused = false,
+                hasAnalysis = false,
+            ),
+        )
+    }
+
+    @Test
+    fun doesNotOfferWhenClipboardHasNoLink() {
+        assertNull(
+            clipboardLinkToOffer(
+                readClipboard = { null },
+                currentUrl = "",
+                lastOfferedUrl = null,
+                fieldFocused = false,
+                hasAnalysis = false,
+            ),
+        )
+    }
 }
