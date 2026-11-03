@@ -1,9 +1,21 @@
 # KDownloader <img width="40" height="40" alt="icon" src="https://github.com/user-attachments/assets/c268091a-597f-4d69-9dd5-2ba6efca7c31" />
 
 
-**KDownloader** es una aplicación multiplataforma moderna para la previsualización y descarga de videos y audios, desarrollada con **Kotlin Multiplatform (KMP)** y **Compose Multiplatform**, impulsada por el motor **yt-dlp**.
+**KDownloader** es una aplicación multiplataforma para previsualizar y descargar contenido audiovisual propio, con licencia libre o sobre el que tengas permiso, desarrollada con **Kotlin Multiplatform (KMP)** y **Compose Multiplatform**, impulsada por el motor **yt-dlp**.
 
- Permite analizar enlaces de video (YouTube, Vimeo y cientos de sitios soportados), consultar resoluciones disponible (hasta 4K) y formatos de audio (MP3, M4A, Opus), previsualizar la miniatura y realizar descargas reales con monitoreo de progreso en tiempo real.
+Permite analizar enlaces de sitios compatibles con `yt-dlp`, consultar las resoluciones y formatos de audio disponibles, previsualizar la miniatura y realizar descargas reales con monitoreo de progreso en tiempo real.
+
+---
+
+## Aviso Legal
+
+KDownloader es una interfaz gráfica para `yt-dlp`; no aloja, distribuye ni promociona contenido de terceros. Úsala únicamente con material propio, con licencia libre o para el que cuentes con autorización expresa.
+
+- Eres responsable de respetar los derechos de autor y los términos de servicio de cada sitio.
+- La app no está afiliada, patrocinada ni respaldada por ninguna plataforma de video.
+- Los autores del proyecto no se hacen responsables del uso indebido de la herramienta.
+
+El aviso completo está en [DISCLAIMER.md](DISCLAIMER.md).
 
 ---
 

@@ -43,7 +43,6 @@ import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Scaffold
 import androidx.compose.material3.SnackbarHost
 import androidx.compose.material3.SnackbarHostState
-import androidx.compose.material3.SuggestionChip
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
@@ -64,6 +63,9 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.platform.LocalWindowInfo
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -83,6 +85,7 @@ import com.app.kdownloader.platform.defaultDownloadDirectory
 import com.app.kdownloader.platform.fetchImageBytes
 import com.app.kdownloader.platform.fetchVideoMetadata
 import com.app.kdownloader.platform.probeYtDlp
+import com.app.kdownloader.platform.readClipboardUrl
 import com.app.kdownloader.platform.revealInFolder
 import com.app.kdownloader.platform.supportsYtDlpDownloads
 import com.app.kdownloader.platform.ytDlpDownload
@@ -97,9 +100,6 @@ import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import org.jetbrains.compose.resources.painterResource
 import kotlin.math.roundToInt
-
-private const val YOUTUBE_SAMPLE = "https://www.youtube.com/watch?v=dQw4w9WgXcQ"
-private const val VIMEO_SAMPLE = "https://vimeo.com/76979871"
 
 /** What the user is currently choosing to download. Only one can be active at a time. */
 private enum class DownloadType(val label: String, val glyph: String) {
@@ -138,6 +138,18 @@ fun KDownloaderScreen() {
     var downloadState by remember { mutableStateOf<DownloadUiState?>(null) }
     var downloadJob by remember { mutableStateOf<Job?>(null) }
     val contentScrollState = rememberScrollState()
+    val windowInfo = LocalWindowInfo.current
+
+    fun pasteClipboardLinkIfEmpty() {
+        if (url.isNotBlank() || analysis != null) return
+        val clipboardUrl = readClipboardUrl() ?: return
+        url = clipboardUrl
+        if (error != null) error = null
+    }
+
+    LaunchedEffect(windowInfo.isWindowFocused) {
+        if (windowInfo.isWindowFocused) pasteClipboardLinkIfEmpty()
+    }
 
     LaunchedEffect(Unit) {
         ytDlpInfo = runCatching { probeYtDlp() }.getOrNull()
@@ -324,10 +336,6 @@ fun KDownloaderScreen() {
                                 loadingFormats = false
                             },
                             onAnalyze = { analyze(url) },
-                            onExample = { example ->
-                                url = example
-                                analyze(example)
-                            },
                         )
 
                         if (analysis == null && !isLoading && error == null) {
@@ -516,7 +524,6 @@ private fun SearchCard(
     onUrlChange: (String) -> Unit,
     onClear: () -> Unit,
     onAnalyze: () -> Unit,
-    onExample: (String) -> Unit,
 ) {
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -582,21 +589,6 @@ private fun SearchCard(
                     color = MaterialTheme.colorScheme.error,
                 )
             }
-
-            Spacer(Modifier.height(12.dp))
-            Row(
-                modifier = Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                SuggestionChip(
-                    onClick = { onExample(YOUTUBE_SAMPLE) },
-                    label = { Text("Ejemplo de YouTube") },
-                )
-                SuggestionChip(
-                    onClick = { onExample(VIMEO_SAMPLE) },
-                    label = { Text("Ejemplo de Vimeo") },
-                )
-            }
         }
     }
 }
@@ -609,13 +601,26 @@ private fun LinkField(
     onAnalyze: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
+    val keyboardController = LocalSoftwareKeyboardController.current
+    val focusManager = LocalFocusManager.current
+
     OutlinedTextField(
         value = url,
-        onValueChange = onUrlChange,
+        onValueChange = { newValue ->
+            val trimmed = newValue.trim()
+            val looksLikePaste = newValue.length > url.length + 1 &&
+                (trimmed.startsWith("http://", ignoreCase = true) ||
+                    trimmed.startsWith("https://", ignoreCase = true))
+            onUrlChange(newValue)
+            if (looksLikePaste) {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+            }
+        },
         modifier = modifier,
         singleLine = true,
         shape = RoundedCornerShape(10.dp),
-        placeholder = { Text("https://www.youtube.com/watch?v=…") },
+        placeholder = { Text("https://ejemplo.com/video") },
         trailingIcon = if (url.isNotEmpty()) {
             {
                 IconButton(onClick = onClear) {
@@ -629,7 +634,13 @@ private fun LinkField(
             keyboardType = KeyboardType.Uri,
             imeAction = ImeAction.Go,
         ),
-        keyboardActions = KeyboardActions(onGo = { onAnalyze() }),
+        keyboardActions = KeyboardActions(
+            onGo = {
+                keyboardController?.hide()
+                focusManager.clearFocus()
+                onAnalyze()
+            },
+        ),
     )
 }
 
