@@ -78,68 +78,29 @@ import androidx.compose.ui.unit.dp
 import com.app.kdownloader.model.AudioQuality
 import com.app.kdownloader.model.VideoAnalysis
 import com.app.kdownloader.model.VideoQuality
-import com.app.kdownloader.model.analyzeLink
 import com.app.kdownloader.platform.DownloadEvent
 import com.app.kdownloader.platform.DownloadRequest
 import com.app.kdownloader.platform.YT_DLP_UNSUPPORTED_MESSAGE
 import com.app.kdownloader.platform.YtDlpInfo
 import com.app.kdownloader.platform.clipboardLinkToOffer
-import com.app.kdownloader.platform.defaultDownloadDirectory
 import com.app.kdownloader.platform.fetchImageBytes
-import com.app.kdownloader.platform.fetchVideoMetadata
-import com.app.kdownloader.platform.probeYtDlp
 import com.app.kdownloader.platform.readClipboardUrl
 import com.app.kdownloader.platform.revealInFolder
-import com.app.kdownloader.platform.supportsYtDlpDownloads
-import com.app.kdownloader.platform.ytDlpDownload
 import kdownloader.shared.generated.resources.Res
 import kdownloader.shared.generated.resources.icon
-import kotlinx.coroutines.CancellationException
-import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.collect
+import androidx.lifecycle.viewmodel.compose.viewModel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import org.jetbrains.compose.resources.painterResource
 import kotlin.math.roundToInt
 
-/** What the user is currently choosing to download. Only one can be active at a time. */
-private enum class DownloadType(val label: String, val glyph: String) {
-    Video("Video", "▶"),
-    Audio("Audio", "♪"),
-}
-
-/** UI state for the running/recent yt-dlp download. */
-private data class DownloadUiState(
-    val label: String,
-    val inProgress: Boolean,
-    val fraction: Float?,
-    val detail: String,
-    val log: List<String>,
-    val success: Boolean? = null,
-    val outputPath: String? = null,
-)
-
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun KDownloaderScreen() {
+fun KDownloaderScreen(viewModel: KDownloaderViewModel = viewModel()) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
-    var url by remember { mutableStateOf("") }
-    var isLoading by remember { mutableStateOf(false) }
-    var error by remember { mutableStateOf<String?>(null) }
-    var analysis by remember { mutableStateOf<VideoAnalysis?>(null) }
-    var loadingFormats by remember { mutableStateOf(false) }
-    var selectedType by remember { mutableStateOf(DownloadType.Video) }
-    var selectedVideo by remember { mutableStateOf(0) }
-    var selectedAudio by remember { mutableStateOf(0) }
-
-    var ytDlpInfo by remember { mutableStateOf<YtDlpInfo?>(null) }
-    var downloadDirectory by remember { mutableStateOf("") }
-    var downloadState by remember { mutableStateOf<DownloadUiState?>(null) }
-    var downloadJob by remember { mutableStateOf<Job?>(null) }
     val contentScrollState = rememberScrollState()
     val windowInfo = LocalWindowInfo.current
 
@@ -153,10 +114,10 @@ fun KDownloaderScreen() {
     fun offerClipboardLink() {
         val link = clipboardLinkToOffer(
             readClipboard = { readClipboardUrl() },
-            currentUrl = url,
+            currentUrl = viewModel.url,
             lastOfferedUrl = offeredClipboardLink,
             fieldFocused = isLinkFieldFocused,
-            hasAnalysis = analysis != null,
+            hasAnalysis = viewModel.analysis != null,
         ) ?: return
         offeredClipboardLink = link
         clipboardLink = link
@@ -168,127 +129,21 @@ fun KDownloaderScreen() {
         if (windowInfo.isWindowFocused) offerClipboardLink()
     }
 
-    LaunchedEffect(Unit) {
-        ytDlpInfo = runCatching { probeYtDlp() }.getOrNull()
-        downloadDirectory = defaultDownloadDirectory()
-    }
-
-    fun startDownload(request: DownloadRequest, label: String) {
-        if (!supportsYtDlpDownloads) {
-            scope.launch { snackbarHostState.showSnackbar(YT_DLP_UNSUPPORTED_MESSAGE) }
-            return
-        }
-        if (downloadJob?.isActive == true) return
-
-        downloadState = DownloadUiState(
-            label = label,
-            inProgress = true,
-            fraction = null,
-            detail = "Iniciando yt-dlp…",
-            log = emptyList(),
-        )
-        downloadJob = scope.launch {
-            try {
-                ytDlpDownload(request).collect { event ->
-                    when (event) {
-                        is DownloadEvent.Progress -> downloadState = downloadState?.copy(
-                            fraction = event.fraction,
-                            detail = describeProgress(event),
-                        )
-
-                        is DownloadEvent.Log -> downloadState = downloadState?.let { state ->
-                            state.copy(log = (state.log + event.line).takeLast(60))
-                        }
-
-                        is DownloadEvent.Finished -> downloadState = downloadState?.let { state ->
-                            state.copy(
-                                inProgress = false,
-                                fraction = if (event.success) 1f else state.fraction,
-                                detail = event.message,
-                                success = event.success,
-                                outputPath = event.outputPath,
-                            )
-                        }
-                    }
-                }
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (error: Exception) {
-                downloadState = downloadState?.copy(
-                    inProgress = false,
-                    success = false,
-                    detail = "Error inesperado al descargar: ${error.message ?: error::class.simpleName}",
-                )
-            }
+    LaunchedEffect(viewModel.snackbarMessage) {
+        viewModel.snackbarMessage?.let {
+            snackbarHostState.showSnackbar(it)
+            viewModel.consumeSnackbar()
         }
     }
 
-    var analysisJob by remember { mutableStateOf<Job?>(null) }
-
-    fun analyze(value: String) {
-        val trimmed = value.trim()
-        if (trimmed.isEmpty()) {
-            error = "Pega un enlace para analizarlo."
-            return
-        }
-        if (!trimmed.startsWith("http://", ignoreCase = true) &&
-            !trimmed.startsWith("https://", ignoreCase = true)
-        ) {
-            error = "El enlace debe comenzar con http:// o https://"
-            return
-        }
-
-        // Only one analysis at a time: an abandoned job would still spawn yt-dlp processes and
-        // could resurrect its result after the user cleared the field.
-        analysisJob?.cancel()
-        error = null
-        isLoading = true
-        analysis = null
-        loadingFormats = false
-        analysisJob = scope.launch {
-            delay(850)
-            val result = analyzeLink(trimmed)
-            isLoading = false
-            if (result == null) {
-                error = "No pudimos reconocer ese enlace. Revisa que sea una URL válida."
-                return@launch
-            }
-
-            analysis = result
-            selectedType = DownloadType.Video
-            selectedVideo = result.videoOptions.indexOfFirst { it.recommended }.coerceAtLeast(0)
-            selectedAudio = 0
-
-            // Desktop and Android can ask yt-dlp for the real title, duration and streams. The
-            // placeholder values are shown immediately, but the options stay hidden behind a
-            // loader until the real resolutions are known.
-            loadingFormats = true
-            val metadata = try {
-                fetchVideoMetadata(result.url)
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Exception) {
-                null
-            }
-            if (analysis?.url == result.url) {
-                val updated = analyzeLink(result.url, metadata)
-                if (updated != null) {
-                    analysis = updated
-                    selectedVideo =
-                        updated.videoOptions.indexOfFirst { it.recommended }.coerceAtLeast(0)
-                }
-                loadingFormats = false
-            }
-        }
-    }
-
+    with(viewModel) {
     clipboardLink?.let { link ->
         ClipboardPasteDialog(
             link = link,
             onPaste = {
                 clipboardLink = null
-                url = link
-                if (error != null) error = null
+                viewModel.url = link
+                if (viewModel.error != null) viewModel.error = null
             },
             onDismiss = { clipboardLink = null },
         )
@@ -359,18 +214,8 @@ fun KDownloaderScreen() {
                             isLoading = isLoading,
                             hasResult = analysis != null,
                             error = error,
-                            onUrlChange = {
-                                url = it
-                                if (error != null) error = null
-                            },
-                            onClear = {
-                                analysisJob?.cancel()
-                                analysisJob = null
-                                url = ""
-                                analysis = null
-                                error = null
-                                loadingFormats = false
-                            },
+                            onUrlChange = { updateUrl(it) },
+                            onClear = { clearResult() },
                             onAnalyze = { analyze(url) },
                             onFieldFocusChange = { isLinkFieldFocused = it },
                         )
@@ -479,16 +324,8 @@ fun KDownloaderScreen() {
                             Spacer(Modifier.height(16.dp))
                             DownloadProgressCard(
                                 state = state,
-                                onCancel = {
-                                    downloadJob?.cancel()
-                                    downloadJob = null
-                                    downloadState = downloadState?.copy(
-                                        inProgress = false,
-                                        success = false,
-                                        detail = "Descarga cancelada por el usuario.",
-                                    )
-                                },
-                                onDismiss = { downloadState = null },
+                                onCancel = { cancelDownload() },
+                                onDismiss = { dismissDownloadState() },
                                 onReveal = { path ->
                                     scope.launch {
                                         val opened = runCatching { revealInFolder(path) }
@@ -526,6 +363,7 @@ fun KDownloaderScreen() {
             }
         }
     }
+    } // with(viewModel)
 }
 
 @Composable
