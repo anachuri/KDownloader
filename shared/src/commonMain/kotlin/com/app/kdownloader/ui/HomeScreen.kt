@@ -223,6 +223,8 @@ fun KDownloaderScreen() {
         }
     }
 
+    var analysisJob by remember { mutableStateOf<Job?>(null) }
+
     fun analyze(value: String) {
         val trimmed = value.trim()
         if (trimmed.isEmpty()) {
@@ -236,11 +238,14 @@ fun KDownloaderScreen() {
             return
         }
 
+        // Only one analysis at a time: an abandoned job would still spawn yt-dlp processes and
+        // could resurrect its result after the user cleared the field.
+        analysisJob?.cancel()
         error = null
         isLoading = true
         analysis = null
         loadingFormats = false
-        scope.launch {
+        analysisJob = scope.launch {
             delay(850)
             val result = analyzeLink(trimmed)
             isLoading = false
@@ -359,6 +364,8 @@ fun KDownloaderScreen() {
                                 if (error != null) error = null
                             },
                             onClear = {
+                                analysisJob?.cancel()
+                                analysisJob = null
                                 url = ""
                                 analysis = null
                                 error = null
@@ -464,35 +471,38 @@ fun KDownloaderScreen() {
                                 )
                             }
 
-                            downloadState?.let { state ->
-                                Spacer(Modifier.height(16.dp))
-                                DownloadProgressCard(
-                                    state = state,
-                                    onCancel = {
-                                        downloadJob?.cancel()
-                                        downloadJob = null
-                                        downloadState = downloadState?.copy(
-                                            inProgress = false,
-                                            success = false,
-                                            detail = "Descarga cancelada por el usuario.",
+                        }
+
+                        // Outside analysis?.let: the card must stay visible (and cancellable)
+                        // while the download runs even if the analysis is cleared or replaced.
+                        downloadState?.let { state ->
+                            Spacer(Modifier.height(16.dp))
+                            DownloadProgressCard(
+                                state = state,
+                                onCancel = {
+                                    downloadJob?.cancel()
+                                    downloadJob = null
+                                    downloadState = downloadState?.copy(
+                                        inProgress = false,
+                                        success = false,
+                                        detail = "Descarga cancelada por el usuario.",
+                                    )
+                                },
+                                onDismiss = { downloadState = null },
+                                onReveal = { path ->
+                                    scope.launch {
+                                        val opened = runCatching { revealInFolder(path) }
+                                            .getOrDefault(false)
+                                        snackbarHostState.showSnackbar(
+                                            if (opened) {
+                                                "Abriendo la carpeta…"
+                                            } else {
+                                                "No se pudo abrir la carpeta del archivo."
+                                            },
                                         )
-                                    },
-                                    onDismiss = { downloadState = null },
-                                    onReveal = { path ->
-                                        scope.launch {
-                                            val opened = runCatching { revealInFolder(path) }
-                                                .getOrDefault(false)
-                                            snackbarHostState.showSnackbar(
-                                                if (opened) {
-                                                    "Abriendo la carpeta…"
-                                                } else {
-                                                    "No se pudo abrir la carpeta del archivo."
-                                                },
-                                            )
-                                        }
-                                    },
-                                )
-                            }
+                                    }
+                                },
+                            )
                         }
 
                         Spacer(Modifier.height(28.dp))
@@ -1333,7 +1343,7 @@ private fun DownloadActions(
 
             Button(
                 onClick = onDownload,
-                enabled = !isDownloading,
+                enabled = !isDownloading && info?.available != false,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
@@ -1344,7 +1354,7 @@ private fun DownloadActions(
             }
 
             Spacer(Modifier.height(10.dp))
-            //DownloadToolStatus(info = info, isDownloading = isDownloading)
+            DownloadToolStatus(info = info, isDownloading = isDownloading)
         }
     }
 }

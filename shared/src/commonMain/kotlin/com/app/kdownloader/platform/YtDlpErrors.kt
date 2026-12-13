@@ -41,7 +41,19 @@ internal fun describeYtDlpFailure(errors: List<String>, fallback: String?): Stri
             "El vídeo es privado o solo para miembros del canal, así que requiere una sesión con " +
                 "cuenta."
 
-        raw.contains("ffmpeg", ignoreCase = true) || raw.contains("ffprobe", ignoreCase = true) ->
+        // A postprocessing failure names ffmpeg but means the installed binary failed;
+        // it needs the original error line, not a "missing ffmpeg" hint.
+        raw.contains("Postprocessing", ignoreCase = true) -> return raw
+
+        // Only when ffmpeg is reported *missing*.
+        raw.contains("ffmpeg/ffprobe", ignoreCase = true) ||
+            raw.contains("ffmpeg/avconv", ignoreCase = true) ||
+            raw.contains("ffmpeg or ffprobe", ignoreCase = true) ||
+            raw.contains("ffmpeg not found", ignoreCase = true) ||
+            raw.contains("ffmpeg is not installed", ignoreCase = true) ||
+            raw.contains("ffmpeg location does not exist", ignoreCase = true) ||
+            raw.contains("install ffmpeg", ignoreCase = true) ||
+            raw.contains("ffprobe not found", ignoreCase = true) ->
             "Falta ffmpeg, necesario para unir imagen y sonido o convertir el audio. " +
                 "Instálalo y vuelve a intentarlo."
 
@@ -60,4 +72,16 @@ internal fun describeYtDlpFailure(errors: List<String>, fallback: String?): Stri
     }
 
     return "$hint\n$raw"
+}
+
+/**
+ * Explains why an audio download kept its original container when ffmpeg is not installed
+ * (the UI offered "MP3 · 320 kbps" but the file is e.g. an Opus webm). Shared by desktop and
+ * Android so both report the same caveat.
+ */
+internal fun audioWithoutConversionMessage(filePath: String?): String {
+    val name = filePath?.substringAfterLast('/')?.substringAfterLast('\\')
+    val extension = name?.substringAfterLast('.', "")?.trim()?.ifEmpty { null } ?: "original"
+    return "Audio guardado sin convertir ($extension). " +
+        "No se encontró ffmpeg para obtener el formato elegido."
 }

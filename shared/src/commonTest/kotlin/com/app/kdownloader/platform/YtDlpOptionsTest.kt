@@ -39,6 +39,7 @@ class YtDlpOptionsTest {
     fun optionsAlwaysDisablePlaylistsAndKeepProgressAlive() {
         val args = buildYtDlpOptions(base, ffmpegAvailable = true)
 
+        assertTrue(args.contains("--ignore-config"))
         assertTrue(args.contains("--newline"))
         assertTrue(args.contains("--no-playlist"))
         assertTrue(args.contains("--no-simulate"))
@@ -66,7 +67,7 @@ class YtDlpOptionsTest {
         val capped = base.copy(maxHeight = 480)
 
         assertEquals(
-            "bv*[height<=480]+ba/b[height<=480]/b",
+            "bv*[height<=480]+ba/b[height<=480]",
             buildYtDlpOptions(capped, ffmpegAvailable = true).valueAfter("--format"),
         )
         assertEquals(
@@ -101,6 +102,7 @@ class YtDlpOptionsTest {
     fun metadataOptionsAskForTwoPrintLinesAndNoDownload() {
         val args = metadataOptions()
 
+        assertTrue(args.contains("--ignore-config"))
         assertTrue(args.contains("--skip-download"))
         assertTrue(args.contains("--ignore-no-formats-error"))
         assertEquals(2, args.count { it == "--print" })
@@ -237,6 +239,22 @@ class YtDlpOptionsTest {
     // ---------------------------------------------------------------------------------------
     // Formats parsing
     // ---------------------------------------------------------------------------------------
+
+    @Test
+    fun keepsSizedFormatsWithoutDeclaredCodecs() {
+        // Sites that omit codec fields (HLS, generic MP4) still expose a height: the streams
+        // are real video and must produce resolution options.
+        val json = """[
+            {"height":720,"width":1280,"ext":"mp4","vcodec":null,"acodec":null},
+            {"height":180,"vcodec":"none","acodec":"none","ext":"mhtml"}
+        ]"""
+
+        val formats = parseFormatsLine("$FORMATS_PREFIX$json")
+
+        assertEquals(1, formats.size)
+        assertTrue(formats.single().isVideo, "a sized codec-less format is a video stream")
+        assertEquals(720, formats.single().height)
+    }
 
     @Test
     fun fallsBackToTheApproximateFileSize() {

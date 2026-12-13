@@ -1,5 +1,6 @@
 package com.app.kdownloader.model
 
+import com.app.kdownloader.platform.UNKNOWN_VIDEO_CODEC
 import com.app.kdownloader.platform.VideoFormatInfo
 import com.app.kdownloader.platform.VideoMetadata
 import kotlin.math.roundToInt
@@ -223,7 +224,7 @@ private fun formatDescription(format: VideoFormatInfo): String {
 }
 
 private fun codecName(codec: String?): String? = when {
-    codec == null -> null
+    codec == null || codec == UNKNOWN_VIDEO_CODEC -> null
     codec.startsWith("avc", ignoreCase = true) ||
         codec.startsWith("h264", ignoreCase = true) -> "H.264"
 
@@ -277,8 +278,6 @@ private fun platformName(host: String, url: String): String = when {
 private fun String.matchesDomain(domain: String): Boolean = this == domain || endsWith(".$domain")
 
 private fun titleFor(platform: String, host: String): String = when (platform) {
-    "YouTube" -> "Cargando titulo..."
-    "Vimeo" -> "Cargando titulo..."
     "Imagen" -> "Imagen de $host"
     else -> "Contenido de $platform"
 }
@@ -313,10 +312,11 @@ private fun formatDuration(totalSeconds: Int): String {
     }
 }
 
+// Decimal units (1 MB = 1000 KB), matching formatBytes in HomeScreen.kt.
 private fun formatSize(bitrateKbps: Int, seconds: Int): String {
-    val megabytes = (bitrateKbps.toLong() * seconds / 8 / 1024).coerceAtLeast(1)
-    return if (megabytes >= 1024) {
-        val gigabytes = (megabytes / 102.4).roundToInt() / 10.0
+    val megabytes = (bitrateKbps.toLong() * seconds / 8 / 1000).coerceAtLeast(1)
+    return if (megabytes >= 1000) {
+        val gigabytes = (megabytes / 100.0).roundToInt() / 10.0
         "${gigabytes.toString().replace('.', ',')} GB"
     } else {
         "$megabytes MB"

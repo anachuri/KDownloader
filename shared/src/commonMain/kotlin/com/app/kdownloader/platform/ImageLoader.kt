@@ -7,3 +7,6 @@ package com.app.kdownloader.platform
  * placeholder thumbnail.
  */
 expect suspend fun fetchImageBytes(url: String): ByteArray?
+
+/** Thumbnails are a preview: 8 MiB is far above what any real thumbnail needs. */
+internal const val MAX_THUMBNAIL_BYTES = 8 * 1024 * 1024

@@ -1,8 +1,8 @@
 package com.app.kdownloader.platform
 
-import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.channelFlow
 import kotlinx.coroutines.launch
@@ -12,6 +12,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import java.io.BufferedReader
 import java.io.File
+import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URI
@@ -58,8 +59,11 @@ actual suspend fun fetchVideoMetadata(url: String): VideoMetadata? = withContext
 
 /** Runs one metadata extraction and returns its stdout, or `null` on timeout/launch failure. */
 private fun runMetadataProcess(executable: String, command: List<String>): String? {
+    // stderr stays separate (same as Android): the %(formats)j line exceeds 100 KB and an
+    // interleaved warning would corrupt the JSON. It is drained anyway so a noisy stderr
+    // cannot fill the pipe and stall the process.
     val process = runCatching {
-        ProcessBuilder(listOf(executable) + command).redirectErrorStream(true).start()
+        ProcessBuilder(listOf(executable) + command).redirectErrorStream(false).start()
     }.getOrNull() ?: return null
 
     // The formats JSON can exceed the OS pipe buffer (~64 KiB on Linux/macOS), so stdout must be
@@ -76,6 +80,7 @@ private fun runMetadataProcess(executable: String, command: List<String>): Strin
         name = "kdownloader-ytdlp-metadata"
         start()
     }
+    val stderrDrainer = drainStream(process.errorStream)
 
     try {
         process.outputStream.close() // yt-dlp never reads stdin
@@ -84,6 +89,7 @@ private fun runMetadataProcess(executable: String, command: List<String>): Strin
             return null
         }
         reader.join(2_000)
+        stderrDrainer.join(1_000)
         return output.toString()
     } finally {
         if (process.isAlive) stopProcess(process)
@@ -185,12 +191,12 @@ actual fun ytDlpDownload(request: DownloadRequest): Flow<DownloadEvent> = channe
 
     val finishedPath = outputPath?.takeIf { it.isNotBlank() }
     val fileExists = finishedPath?.let { File(it).isFile } == true
-    val success = exitCode == 0 && (finishedPath == null || fileExists)
+    // exit code 0 alone is not enough: "already downloaded" or a skipped run prints no KDLFILE.
+    val success = exitCode == 0 && fileExists
 
     val message = when {
         success && request.isAudioOnly && ffmpeg == null ->
-            "Audio guardado sin convertir (${File(finishedPath.orEmpty()).extension.ifBlank { "original" }}). " +
-                "No se encontró ffmpeg para obtener el formato elegido."
+            audioWithoutConversionMessage(finishedPath)
 
         success -> "Descarga completada."
 
@@ -198,7 +204,10 @@ actual fun ytDlpDownload(request: DownloadRequest): Flow<DownloadEvent> = channe
             "yt-dlp terminó con código $exitCode pero no se encontró el archivo final.\n" +
                 describeYtDlpFailure(errors, null)
 
-        else -> describeYtDlpFailure(errors, exitCodeFallback(exitCode))
+        else -> describeYtDlpFailure(
+            errors,
+            exitCodeFallback(exitCode) ?: "yt-dlp terminó sin un archivo de salida.",
+        )
     }
 
     send(
@@ -307,6 +316,23 @@ private fun managedTool(name: String): File? =
 
 private fun runnable(file: File): Boolean = file.isFile && (isWindows() || file.canExecute())
 
+/** Records who wrote a managed tool: the bundled installer copy or the updater. */
+private const val ORIGIN_BUNDLED = "bundled"
+private const val ORIGIN_UPSTREAM = "upstream"
+
+private fun originMarker(file: File): File = File(file.parentFile, file.name + ".origin")
+
+/** sha256 keyed by path+mtime+size so replaced files are never served from a stale cache. */
+private val hashCache = java.util.concurrent.ConcurrentHashMap<String, String>()
+
+private fun sameContent(a: File, b: File): Boolean {
+    if (a.length() != b.length()) return false
+    val hash = { f: File ->
+        hashCache.getOrPut("${f.absolutePath}:${f.lastModified()}:${f.length()}") { sha256(f) }
+    }
+    return hash(a) == hash(b)
+}
+
 /**
  * Returns an executable copy of a bundled tool.
  *
@@ -314,20 +340,33 @@ private fun runnable(file: File): Boolean = file.isFile && (isWindows() || file.
  * resources live in a read-only location anyway. The first run copies the binary into the
  * per-user tools directory and marks it executable there; later runs reuse it (and the updater
  * can replace it).
+ *
+ * A managed copy written from an *older* installer must not shadow the newly bundled tool
+ * forever (ffmpeg has no updater, and yt-dlp's may stay offline), so bundled-origin copies are
+ * replaced when their content differs. Updater-written (or marker-less legacy) copies always
+ * win, so a newer yt-dlp is never downgraded.
  */
 private fun ensureExecutableCopy(name: String): File? {
-    managedTool(name)?.takeIf(::runnable)?.let { return it }
+    val managed = managedTool(name)?.takeIf(::runnable)
+    val bundled = bundledTool(name)
+    if (managed != null) {
+        val origin = runCatching { originMarker(managed).readText().trim() }.getOrNull()
+        if (origin != ORIGIN_BUNDLED || bundled == null || sameContent(managed, bundled)) {
+            return managed
+        }
+        // Bundled-origin copy whose installer changed: fall through and recopy below.
+    }
+    if (bundled == null) return managed
+    if (managed == null && runnable(bundled)) return bundled
 
-    val bundled = bundledTool(name) ?: return null
-    if (runnable(bundled)) return bundled
-
-    val managed = File(toolsDataDirectory(), name)
+    val target = File(toolsDataDirectory(), name)
     return runCatching {
-        managed.parentFile?.mkdirs()
-        bundled.copyTo(managed, overwrite = true)
-        managed.setExecutable(true, false)
-        managed.takeIf(::runnable)
-    }.getOrNull()
+        target.parentFile?.mkdirs()
+        bundled.copyTo(target, overwrite = true)
+        target.setExecutable(true, false)
+        runCatching { originMarker(target).writeText(ORIGIN_BUNDLED) }
+        target.takeIf(::runnable)
+    }.getOrNull() ?: managed
 }
 
 private fun resolveYtDlp(): String? {
@@ -388,15 +427,22 @@ private suspend fun refreshManagedYtDlp() {
     if (hasConfiguredYtDlp() || !hasManagedOrBundledYtDlp()) return
     updateMutex.withLock {
         if (!claimUpdateSlot()) return@withLock
+        // updateManagedYtDlp is blocking IO that coroutine cancellation cannot interrupt.
+        // Run it on a daemon thread and wait with a cancellable delay loop instead of
+        // withTimeoutOrNull, which could never have fired around a non-suspending call.
+        val worker = Thread(
+            {
+                runCatching { updateManagedYtDlp() }
+                // Offline, GitHub unreachable, corrupted download...: keep the bundled copy.
+            },
+            "kdownloader-ytdlp-update",
+        ).apply { isDaemon = true }
+        worker.start()
         withTimeoutOrNull(UPDATE_TIMEOUT_MS) {
-            try {
-                updateManagedYtDlp()
-            } catch (cancellation: CancellationException) {
-                throw cancellation
-            } catch (_: Exception) {
-                // Offline, GitHub unreachable, corrupted download...: keep using the bundled copy.
-            }
+            while (worker.isAlive) delay(200)
         }
+        // On timeout the worker keeps running in the background; the daily stamp prevents
+        // a second update from racing it, and the temp-file swap lands atomically later.
     }
 }
 
@@ -439,6 +485,8 @@ private fun updateManagedYtDlp() {
             temp.delete()
         }
         target.setExecutable(true, false)
+        // Mark the provenance so ensureExecutableCopy never downgrades this to the bundled copy.
+        runCatching { originMarker(target).writeText(ORIGIN_UPSTREAM) }
     } finally {
         temp.delete()
     }
@@ -546,26 +594,54 @@ internal fun isNewerYtDlpVersion(latest: String, current: String): Boolean {
 // Host tooling
 // ---------------------------------------------------------------------------------------------
 
+/**
+ * Drains [stream] on a daemon thread so the child never blocks on a full pipe.
+ * Reading before waitFor would hang forever on a stuck binary and defeat the timeout.
+ */
+private fun drainStream(stream: InputStream): Thread =
+    Thread {
+        runCatching {
+            stream.buffered().use { input ->
+                val buffer = ByteArray(DEFAULT_BUFFER_SIZE)
+                while (input.read(buffer) >= 0) Unit
+            }
+        }
+    }.apply {
+        isDaemon = true
+        start()
+    }
+
+private fun drainProcess(process: Process): Thread = drainStream(process.inputStream)
+
 private fun readVersion(executable: String): String? = runCatching {
     val process = ProcessBuilder(executable, "--version").redirectErrorStream(true).start()
-    val output = process.inputStream.bufferedReader().use { it.readText() }
+    process.outputStream.close()
+    val output = StringBuilder()
+    val reader = Thread {
+        runCatching { output.append(process.inputStream.bufferedReader().use { it.readText() }) }
+    }.apply {
+        isDaemon = true
+        start()
+    }
     val finished = process.waitFor(10, TimeUnit.SECONDS)
     if (!finished) {
         process.destroyForcibly()
         return@runCatching null
     }
+    reader.join(2_000)
     output.lineSequence().firstOrNull()?.trim()?.takeIf { it.isNotEmpty() && process.exitValue() == 0 }
 }.getOrNull()
 
 private fun executableRuns(vararg command: String): Boolean = runCatching {
     val process = ProcessBuilder(*command).redirectErrorStream(true).start()
     process.outputStream.close()
-    process.inputStream.bufferedReader().use { it.readText() }
+    val drainer = drainProcess(process)
     val finished = process.waitFor(8, TimeUnit.SECONDS)
     if (!finished) {
         process.destroyForcibly()
         false
     } else {
+        drainer.join(1_000)
         process.exitValue() == 0
     }
 }.getOrDefault(false)

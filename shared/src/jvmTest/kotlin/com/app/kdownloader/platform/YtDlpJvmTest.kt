@@ -25,7 +25,7 @@ class YtDlpJvmTest {
     fun videoWithFfmpegRequestsMergedStreams() {
         val args = buildYtDlpArgs("yt-dlp", base.copy(maxHeight = 1080), ffmpegAvailable = true)
 
-        assertEquals("bv*[height<=1080]+ba/b[height<=1080]/b", args.valueAfter("--format"))
+        assertEquals("bv*[height<=1080]+ba/b[height<=1080]", args.valueAfter("--format"))
         assertTrue(args.contains("--progress-template"))
         assertEquals("https://example.com/watch?v=abc", args.last())
         assertTrue(args.valueAfter("--paths").endsWith("downloads"))

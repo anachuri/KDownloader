@@ -60,7 +60,7 @@ Tests (only `:shared` has tests: template placeholders per target plus `VideoAna
 ## Licencia
 
 - El proyecto es **GPL-3.0-or-later** (`LICENSE` en la raíz). No es una elección arbitraria: `:shared/androidMain` enlaza `youtubedl-android` (GPL-3.0, según su POM) y el FFmpeg que empaqueta es un build `--enable-gpl`, así que el APK distribuido no puede publicarse bajo MIT/Apache. El resto del stack (Compose/Kotlin/androidx/kotlinx) es Apache-2.0, compatible con GPLv3.
-- `THIRD-PARTY-NOTICES.md` documenta cada componente y su licencia; actualízalo al añadir dependencias nuevas con copyleft o al empaquetar binarios externos (hoy `yt-dlp` de escritorio se invoca como proceso, no se redistribuye).
+- `THIRD-PARTY-NOTICES.md` documenta cada componente y su licencia; actualízalo al añadir dependencias nuevas con copyleft o al empaquetar binarios externos (`yt-dlp` y `ffmpeg` se redistribuyen dentro de los instaladores de escritorio, aunque se ejecutan como procesos externos).
 - Las releases adjuntan `LICENSE` y `THIRD-PARTY-NOTICES.md` al release (`release.yml`) y el `body` enlaza el tag como fuente. El tag `v*` cumple la obligación de ofrecer el fuente del binario.
 - Si algún día se quiere una licencia permisiva, primero hay que sacar `youtubedl-android` del APK (por ejemplo descargando del lado servidor); no basta con cambiar el `LICENSE`.
 

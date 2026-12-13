@@ -13,6 +13,12 @@ internal const val FILE_PREFIX = "KDLFILE|"
 internal const val METADATA_PREFIX = "KDLMETA|"
 internal const val FORMATS_PREFIX = "KDLFORMATS|"
 
+/**
+ * Marks a format whose video stream is real (it has a height) but whose codec yt-dlp did not
+ * report — distinct from `null`, which means "no video at all" or vcodec="none".
+ */
+internal const val UNKNOWN_VIDEO_CODEC = "unknown"
+
 /** `%`-template fields are separated with the ASCII unit separator, which titles never contain. */
 private const val METADATA_SEPARATOR = "\u001F"
 
@@ -64,6 +70,9 @@ internal fun buildYtDlpOptions(
     ffmpegAvailable: Boolean,
     ffmpegLocation: String? = null,
 ): List<String> = buildList {
+    // User config files (~/.config/yt-dlp/config) could inject options that break the
+    // KDLFILE/KDLPROGRESS parsing (e.g. --quiet) or skip the download (--download-archive).
+    add("--ignore-config")
     add("--newline") // one line per progress tick instead of carriage-return updates
     add("--no-playlist")
     add("--no-warnings")
@@ -107,7 +116,9 @@ internal fun buildYtDlpOptions(
         val selector = when {
             height == null && ffmpegAvailable -> "bv*+ba/b"
             height == null -> "b"
-            ffmpegAvailable -> "bv*[height<=$height]+ba/b[height<=$height]/b"
+            // No uncapped /b fallback: a user who picked 720p must never get a higher
+            // resolution silently; "Requested format is not available" is explained instead.
+            ffmpegAvailable -> "bv*[height<=$height]+ba/b[height<=$height]"
             else -> "b[height<=$height]/b"
         }
         add("--format")
@@ -127,6 +138,7 @@ internal fun buildYtDlpOptions(
  * and whatever streams exist are still shown instead of losing all metadata.
  */
 internal fun metadataOptions(clientArgs: String = YOUTUBE_CLIENT_ARGS): List<String> = listOf(
+    "--ignore-config", // same reason as buildYtDlpOptions: user config must not corrupt KDLMETA/KDLFORMATS
     "--skip-download",
     "--no-playlist",
     "--no-warnings",
@@ -175,17 +187,22 @@ internal fun parseFormatsLine(line: String): List<VideoFormatInfo> {
     return runCatching {
         Json.parseToJsonElement(payload).jsonArray.mapNotNull { element ->
             val obj = element as? JsonObject ?: return@mapNotNull null
-            val videoCodec = obj.stringField("vcodec")?.takeUnless { it == "none" }
-            val audioCodec = obj.stringField("acodec")?.takeUnless { it == "none" }
-            // Storyboards and image formats have neither codec.
-            if (videoCodec == null && audioCodec == null) return@mapNotNull null
+            val declaredVideo = obj.stringField("vcodec")
+            val declaredAudio = obj.stringField("acodec")
+            val videoCodec = declaredVideo?.takeUnless { it == "none" }
+            val audioCodec = declaredAudio?.takeUnless { it == "none" }
+            val height = obj.doubleField("height")?.toInt()?.takeIf { it > 0 }
+            // Storyboards and image formats *declare* vcodec="none"; sites that simply omit the
+            // codec fields (HLS, generic MP4) still have real video when a height is reported.
+            val hasVideo = height != null && declaredVideo != "none"
+            if (videoCodec == null && audioCodec == null && !hasVideo) return@mapNotNull null
 
             VideoFormatInfo(
-                height = obj.doubleField("height")?.toInt()?.takeIf { it > 0 },
+                height = height,
                 width = obj.doubleField("width")?.toInt()?.takeIf { it > 0 },
                 fps = obj.doubleField("fps")?.toInt()?.takeIf { it > 0 },
                 extension = obj.stringField("ext"),
-                videoCodec = videoCodec,
+                videoCodec = videoCodec ?: UNKNOWN_VIDEO_CODEC.takeIf { hasVideo },
                 audioCodec = audioCodec,
                 totalBitrateKbps = obj.doubleField("tbr")?.roundToInt()?.takeIf { it > 0 },
                 fileSizeBytes = (obj.doubleField("filesize") ?: obj.doubleField("filesize_approx"))

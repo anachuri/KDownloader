@@ -61,7 +61,7 @@ class VideoAnalysisTest {
             analyzeLink("https://www.youtube.com/watch?v=dQw4w9WgXcQ", VideoMetadata()),
         )
 
-        assertEquals("Cargando titulo...", analysis.title)
+        assertEquals("Contenido de YouTube", analysis.title)
         assertTrue(analysis.thumbnailUrl?.contains("dQw4w9WgXcQ") == true)
     }
 
@@ -117,7 +117,7 @@ class VideoAnalysisTest {
         assertEquals(720, analysis.videoOptions.first().maxHeight)
         assertTrue(analysis.videoOptions.first { it.recommended }.label == "720p")
         // 720p is video-only: 2500 kbps + 128 kbps of audio over 213 s.
-        assertEquals("68 MB", analysis.videoOptions.first().size)
+        assertEquals("69 MB", analysis.videoOptions.first().size)
     }
 
     @Test

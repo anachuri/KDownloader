@@ -13,7 +13,9 @@ import com.yausername.youtubedl_android.YoutubeDLException
 import com.yausername.youtubedl_android.YoutubeDLRequest
 import com.yausername.youtubedl_android.YoutubeDLResponse
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.flow.Flow
@@ -132,22 +134,37 @@ private suspend fun runMetadataProcess(
     url: String,
     args: List<String>,
     processId: String,
-): String? = withTimeoutOrNull(METADATA_TIMEOUT_MS) {
-    withContext(Dispatchers.IO) {
-        val request = YoutubeDLRequest(url).addCommands(args)
-        // stderr must stay separate: `%(formats)j` is a single line of 100+ KB on YouTube and a
-        // Python warning interleaved into it would break the JSON parse.
-        val response = YoutubeDL.getInstance()
-            .execute(request, processId, redirectErrorStream = false)
-        if (response.out.isBlank()) {
-            Log.w(
-                TAG,
-                "yt-dlp no devolvió salida (código ${response.exitCode}): " +
-                    response.err.take(500),
-            )
-        }
-        response.out
+): String? {
+    // YoutubeDL.execute blocks a thread and ignores coroutine cancellation, so the timeout must
+    // drop the await AND kill the native process; otherwise a hung extraction never returns.
+    // The Deferred lives on a detached scope because coroutineScope would wait for the child.
+    val execution = CoroutineScope(Dispatchers.IO).async {
+        runCatching {
+            val request = YoutubeDLRequest(url).addCommands(args)
+            // stderr must stay separate: `%(formats)j` is a single line of 100+ KB on
+            // YouTube and a Python warning interleaved into it would break the JSON parse.
+            YoutubeDL.getInstance().execute(request, processId, redirectErrorStream = false)
+        }.getOrNull()
     }
+
+    val response = withTimeoutOrNull(METADATA_TIMEOUT_MS) { execution.await() }
+    if (response == null) {
+        if (execution.isActive) {
+            Log.w(TAG, "Metadatos de $url excedieron ${METADATA_TIMEOUT_MS}ms; matando el proceso")
+            YoutubeDL.getInstance().destroyProcessById(processId)
+        }
+        execution.cancel()
+        return null
+    }
+
+    if (response.out.isBlank()) {
+        Log.w(
+            TAG,
+            "yt-dlp no devolvió salida (código ${response.exitCode}): " +
+                response.err.take(500),
+        )
+    }
+    return response.out
 }
 
 actual fun ytDlpDownload(request: DownloadRequest): Flow<DownloadEvent> = channelFlow {
@@ -181,6 +198,7 @@ actual fun ytDlpDownload(request: DownloadRequest): Flow<DownloadEvent> = channe
         )
         return@channelFlow
     }
+    cleanStalePartials(outputDirectory)
 
     val workingRequest = request.copy(outputDirectory = outputDirectory.absolutePath)
     val options = buildYtDlpOptions(workingRequest, ffmpegAvailable = ffmpegReady)
@@ -267,10 +285,16 @@ actual fun ytDlpDownload(request: DownloadRequest): Flow<DownloadEvent> = channe
     send(DownloadEvent.Log("Guardando en $publishedDirectory…"))
 
     val publishedPath = withContext(Dispatchers.IO) { publishToDownloads(context, file) }
-    val message = if (publishedPath != null) {
+    val locationMessage = if (publishedPath != null) {
         "Descarga completada. Archivo guardado en $publishedDirectory."
     } else {
         "Descarga completada en ${file.parent}."
+    }
+    // Without ffmpeg the requested conversion (e.g. "MP3 · 320 kbps") never happened; say so.
+    val message = if (request.isAudioOnly && !ffmpegReady) {
+        "$locationMessage\n${audioWithoutConversionMessage(file.name)}"
+    } else {
+        locationMessage
     }
 
     send(
@@ -286,26 +310,32 @@ actual fun ytDlpDownload(request: DownloadRequest): Flow<DownloadEvent> = channe
 // youtubedl-android bootstrap
 // ---------------------------------------------------------------------------------------------
 
-private suspend fun ensureTools(context: Context): String? = toolsMutex.withLock {
-    if (ytDlpReady) {
-        return@withLock null
-    }
+private suspend fun ensureTools(context: Context): String? {
+    val initError = toolsMutex.withLock {
+        if (ytDlpReady) {
+            null
+        } else {
+            withContext(Dispatchers.IO) {
+                val ytDlpError = runCatching { YoutubeDL.getInstance().init(context) }
+                    .exceptionOrNull()
+                if (ytDlpError != null) {
+                    return@withContext "No se pudo preparar yt-dlp: ${ytDlpError.describe()}"
+                }
+                ytDlpReady = true
 
-    withContext(Dispatchers.IO) {
-        val ytDlpError = runCatching { YoutubeDL.getInstance().init(context) }.exceptionOrNull()
-        if (ytDlpError != null) {
-            return@withContext "No se pudo preparar yt-dlp: ${ytDlpError.describe()}"
+                // ffmpeg is optional: without it only combined formats and the original audio
+                // container are available, exactly like the desktop implementation.
+                ffmpegReady = runCatching { FFmpeg.getInstance().init(context) }.isSuccess
+                null
+            }
         }
-        ytDlpReady = true
-
-        // The bundled binary ages fast; outdated versions fail with "HTTP Error 403" on YouTube.
-        refreshYtDlp(context)
-
-        // ffmpeg is optional: without it only combined formats and the original audio container
-        // are available, exactly like the desktop implementation.
-        ffmpegReady = runCatching { FFmpeg.getInstance().init(context) }.isSuccess
-        null
     }
+    if (initError == null) {
+        // The bundled binary ages fast; outdated versions fail with "HTTP Error 403" on
+        // YouTube. Outside the mutex: a slow update must not block metadata or downloads.
+        refreshYtDlp(context)
+    }
+    return initError
 }
 
 private const val UPDATE_PREFS = "kdownloader-ytdlp"
@@ -322,26 +352,37 @@ private const val UPDATE_TIMEOUT_MS = 30_000L
  * day. Failures (offline, GitHub unreachable, ...) keep the previous binary and never block the
  * download.
  */
+/** Only one update runs at a time; concurrent callers skip instead of queueing behind it. */
+private val updateMutex = Mutex()
+
 private suspend fun refreshYtDlp(context: Context) {
     val prefs = context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
     val now = System.currentTimeMillis()
     if (now - prefs.getLong(UPDATE_CHECKED_AT, 0L) < UPDATE_INTERVAL_MS) return
+    if (!updateMutex.tryLock()) return
     // Record the attempt first so an offline device does not retry on every launch.
     prefs.edit().putLong(UPDATE_CHECKED_AT, now).apply()
 
-    withTimeoutOrNull(UPDATE_TIMEOUT_MS) {
-        try {
-            val status = YoutubeDL.getInstance().updateYoutubeDL(context)
-            if (status == YoutubeDL.UpdateStatus.DONE) {
-                Log.i(TAG, "yt-dlp actualizado a la última versión")
-            } else {
-                Log.d(TAG, "yt-dlp ya está actualizado")
-            }
-        } catch (cancellation: CancellationException) {
-            throw cancellation
-        } catch (error: Exception) {
-            Log.w(TAG, "No se pudo actualizar yt-dlp", error)
+    try {
+        // updateYoutubeDL blocks a thread: bound the wait at UPDATE_TIMEOUT_MS and let it keep
+        // running in the background if it overruns (the stamp already throttles retries).
+        val update = CoroutineScope(Dispatchers.IO).async {
+            runCatching { YoutubeDL.getInstance().updateYoutubeDL(context) }.getOrNull()
         }
+        val status = withTimeoutOrNull(UPDATE_TIMEOUT_MS) { update.await() }
+        if (status == null) {
+            if (update.isActive) {
+                Log.w(TAG, "La actualización de yt-dlp sigue en segundo plano")
+            } else {
+                Log.w(TAG, "No se pudo actualizar yt-dlp")
+            }
+        } else if (status == YoutubeDL.UpdateStatus.DONE) {
+            Log.i(TAG, "yt-dlp actualizado a la última versión")
+        } else {
+            Log.d(TAG, "yt-dlp ya está actualizado")
+        }
+    } finally {
+        updateMutex.unlock()
     }
 }
 
@@ -363,6 +404,17 @@ private fun readBundledVersion(): String? = runCatching {
 private fun stagingDirectory(context: Context): File {
     val root = context.getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS) ?: context.filesDir
     return File(root, DOWNLOAD_SUBFOLDER)
+}
+
+/** Deletes yt-dlp partials (.part/.ytdl) left by cancelled downloads once they are a day old. */
+private fun cleanStalePartials(directory: File) {
+    runCatching {
+        val cutoff = System.currentTimeMillis() - UPDATE_INTERVAL_MS
+        directory.listFiles()?.forEach { file ->
+            val partial = file.extension == "part" || file.extension == "ytdl"
+            if (partial && file.lastModified() < cutoff) file.delete()
+        }
+    }
 }
 
 private fun publishToDownloads(context: Context, file: File): String? {
@@ -394,8 +446,13 @@ private fun publishToDownloads(context: Context, file: File): String? {
             null,
             null,
         )
+        // MediaStore renames duplicates ("video (1).mp4"): report the name it actually used.
+        val finalName = runCatching {
+            resolver.query(uri, arrayOf(MediaStore.MediaColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor -> if (cursor.moveToFirst()) cursor.getString(0) else null }
+        }.getOrNull() ?: name
         file.delete()
-        "$publishedDirectory/$name"
+        "$publishedDirectory/$finalName"
     }.getOrElse {
         runCatching { resolver.delete(uri, null, null) }
         null

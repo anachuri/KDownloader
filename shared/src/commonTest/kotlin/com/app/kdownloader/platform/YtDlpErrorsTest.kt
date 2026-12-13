@@ -58,10 +58,23 @@ class YtDlpErrorsTest {
 
     @Test
     fun explainsMissingFfmpeg() {
-        val text = message("ERROR: ffmpeg not found. Please install or provide the path using --ffmpeg-location")
+        listOf(
+            "ERROR: ffmpeg not found. Please install or provide the path using --ffmpeg-location",
+            "ERROR: ffmpeg/ffprobe not found. Please install or provide the path using --ffmpeg-location",
+            "ERROR: You have requested merging of multiple formats but ffmpeg is not installed",
+            "ERROR: ffmpeg location does not exist! Exiting.",
+        ).forEach { raw ->
+            val text = message(raw)
+            assertTrue(text.contains("ffmpeg"), text)
+            assertTrue(text.contains("Instálalo"), "missing-ffmpeg hint for: $raw")
+        }
+    }
 
-        assertTrue(text.contains("ffmpeg"), text)
-        assertTrue(text.contains("Instálalo"), text)
+    @Test
+    fun keepsFfmpegFailuresUnchanged() {
+        // ffmpeg exists and ran but failed: blaming a missing install would mislead the user.
+        val raw = "ERROR: Postprocessing: ffmpeg exited with code 1"
+        assertEquals(raw, message(raw))
     }
 
     @Test
@@ -110,5 +123,21 @@ class YtDlpErrorsTest {
         assertEquals(YT_DLP_UNKNOWN_FAILURE, message())
         assertEquals(YT_DLP_UNKNOWN_FAILURE, message(fallback = "   "))
         assertEquals(YT_DLP_UNKNOWN_FAILURE, message(fallback = ""))
+    }
+
+    @Test
+    fun warnsAboutUnconvertedAudio() {
+        val text = audioWithoutConversionMessage("/tmp/mi video.webm")
+
+        assertTrue(text.contains("webm"), text)
+        assertTrue(text.contains("ffmpeg"), text)
+    }
+
+    @Test
+    fun warnsAboutUnconvertedAudioWithoutExtension() {
+        assertTrue(audioWithoutConversionMessage(null).contains("original"))
+        assertTrue(audioWithoutConversionMessage("/tmp/sinextension").contains("original"))
+        // A directory-like path has no usable extension either.
+        assertTrue(audioWithoutConversionMessage("/tmp/dir/").contains("original"))
     }
 }

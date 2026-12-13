@@ -191,8 +191,8 @@ class VideoAnalysisEdgeCasesTest {
 
     @Test
     fun blankTitlesFallBackToThePlatformPlaceholder() {
-        assertEquals("Cargando titulo...", analysis(title = "   ")?.title)
-        assertEquals("Cargando titulo...", analysis(title = "")?.title)
+        assertEquals("Contenido de YouTube", analysis(title = "   ")?.title)
+        assertEquals("Contenido de YouTube", analysis(title = "")?.title)
         assertEquals("Mi vídeo", analysis(title = "Mi vídeo")?.title)
     }
 
@@ -227,7 +227,7 @@ class VideoAnalysisEdgeCasesTest {
         assertEquals(listOf("720p", "360p"), analysis.videoOptions.map { it.label })
         // 720p is video-only here, so the best audio-only bitrate (128) is added: 68 MB.
         assertEquals("WEBM · VP9", analysis.videoOptions.first().format)
-        assertEquals("68 MB", analysis.videoOptions.first().size)
+        assertEquals("69 MB", analysis.videoOptions.first().size)
         assertEquals("360p", analysis.videoOptions.last().label)
         assertEquals("10 MB", analysis.videoOptions.last().size)
     }
@@ -316,7 +316,7 @@ class VideoAnalysisEdgeCasesTest {
         )
 
         // 8 MB over 100 s = 640 kbps, already including audio because the stream is muxed.
-        assertEquals("7 MB", analysis.videoOptions.single().size)
+        assertEquals("8 MB", analysis.videoOptions.single().size)
     }
 
     @Test
@@ -329,7 +329,7 @@ class VideoAnalysisEdgeCasesTest {
         )
 
         // Estimated 6000 kbps for 720p + 128 kbps of default audio over 60 s.
-        assertEquals("44 MB", analysis.videoOptions.single().size)
+        assertEquals("45 MB", analysis.videoOptions.single().size)
     }
 
     @Test
@@ -341,7 +341,7 @@ class VideoAnalysisEdgeCasesTest {
             ),
         )
 
-        assertEquals("10,4 GB", analysis.videoOptions.single().size)
+        assertEquals("10,9 GB", analysis.videoOptions.single().size)
     }
 
     @Test
