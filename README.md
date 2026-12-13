@@ -1,4 +1,4 @@
-# KDownloader <img width="40" height="40" alt="icon" src="https://github.com/user-attachments/assets/c268091a-597f-4d69-9dd5-2ba6efca7c31" />
+# KDownloader
 
 
 **KDownloader** es una aplicación multiplataforma para previsualizar y descargar contenido audiovisual propio, con licencia libre o sobre el que tengas permiso, desarrollada con **Kotlin Multiplatform (KMP)** y **Compose Multiplatform**, impulsada por el motor **yt-dlp**.
