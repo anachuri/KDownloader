@@ -1,12 +1,22 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <!-- Foreground service that keeps downloads alive while the app is backgrounded. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+
     <application>
         <!-- Captures the application context for the shared yt-dlp/file-reveal implementations. -->
         <provider
             android:name="com.app.kdownloader.platform.YtDlpInitializer"
             android:authorities="${applicationId}.kdownloader.initializer"
             android:exported="false" />
+
+        <service
+            android:name="com.app.kdownloader.platform.KDownloaderDownloadService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
     </application>
 
 </manifest>

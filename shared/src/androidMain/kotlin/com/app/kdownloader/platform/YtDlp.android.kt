@@ -167,7 +167,57 @@ private suspend fun runMetadataProcess(
     return response.out
 }
 
+/**
+ * Downloads run inside [KDownloaderDownloadService] so they survive the app being backgrounded.
+ * This flow only forwards the request to the service and republishes its events; cancelling the
+ * collector sends ACTION_STOP, which kills the native process through the flow's own watcher.
+ */
 actual fun ytDlpDownload(request: DownloadRequest): Flow<DownloadEvent> = channelFlow {
+    val context = AndroidAppContext.current
+    if (context == null) {
+        send(
+            DownloadEvent.Finished(
+                success = false,
+                message = "La app todavía no está inicializada. Cierra y vuelve a abrir KDownloader.",
+            ),
+        )
+        return@channelFlow
+    }
+
+    var finished = false
+    val forwarder = launch {
+        DownloadSession.events.collect { event ->
+            finished = event is DownloadEvent.Finished
+            send(event)
+            if (finished) close()
+        }
+    }
+
+    try {
+        runCatching {
+            context.startForegroundService(KDownloaderDownloadService.startIntent(context, request))
+        }.onFailure {
+            send(
+                DownloadEvent.Finished(
+                    success = false,
+                    message = "No se pudo iniciar el servicio de descarga en segundo plano.",
+                ),
+            )
+            close()
+            return@channelFlow
+        }
+        awaitCancellation()
+    } finally {
+        forwarder.cancel()
+        // A finished download already stopped the service; only an early cancellation needs the
+        // explicit stop (the service may already be gone, hence runCatching).
+        if (!finished) {
+            runCatching { context.startService(KDownloaderDownloadService.stopIntent(context)) }
+        }
+    }
+}
+
+internal fun runYtDlpDownload(request: DownloadRequest): Flow<DownloadEvent> = channelFlow {
     val context = AndroidAppContext.current
     if (context == null) {
         send(
