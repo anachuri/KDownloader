@@ -81,6 +81,7 @@ class YtDlpOptionsTest {
         val args = buildYtDlpOptions(base.copy(audioFormat = "m4a"), ffmpegAvailable = true)
 
         assertTrue(args.contains("--extract-audio"))
+        assertTrue(args.contains("--embed-thumbnail"))
         assertEquals("m4a", args.valueAfter("--audio-format"))
         assertTrue(args.none { it == "--audio-quality" })
         assertTrue(args.none { it == "--format" })
@@ -94,6 +95,7 @@ class YtDlpOptionsTest {
         )
 
         assertTrue(args.contains("--extract-audio"))
+        assertTrue(args.contains("--embed-thumbnail"))
         assertEquals("192K", args.valueAfter("--audio-quality"))
         assertTrue(args.none { it == "--format" })
     }

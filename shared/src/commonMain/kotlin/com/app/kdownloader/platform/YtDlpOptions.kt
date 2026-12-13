@@ -101,6 +101,9 @@ internal fun buildYtDlpOptions(
 
     val audioFormat = request.audioFormat
     if (audioFormat != null) {
+        // mp3/m4a/ogg thumbnails are embedded by yt-dlp itself (ID3 APIC / covr); containers
+        // that cannot hold artwork (e.g. webm without ffmpeg) only get a warning, not a failure.
+        add("--embed-thumbnail")
         if (ffmpegAvailable) {
             add("--extract-audio")
             add("--audio-format")

@@ -73,7 +73,7 @@ actual suspend fun probeYtDlp(): YtDlpInfo = withContext(Dispatchers.IO) {
         YtDlpInfo(
             platformSupported = true,
             executable = "yt-dlp integrado",
-            version = readBundledVersion(),
+            version = readBundledVersion(context),
             ffmpegAvailable = ffmpegReady,
             fixedDownloadDirectory = publishedDirectory,
         )
@@ -436,15 +436,43 @@ private suspend fun refreshYtDlp(context: Context) {
     }
 }
 
-private fun readBundledVersion(): String? = runCatching {
-    val request = YoutubeDLRequest(emptyList<String>()).addOption("--version")
-    YoutubeDL.getInstance()
-        .execute(request)
-        .out
-        .lineSequence()
-        .map { it.trim() }
-        .lastOrNull { it.isNotEmpty() }
-}.getOrNull()
+/**
+ * `yt-dlp --version` boots the bundled Python (~1-3 s on a phone) just to render a label, so the
+ * result is cached in prefs keyed by the binary's mtime+size: an updateYoutubeDL swap changes the
+ * stamp and triggers exactly one re-read.
+ */
+private fun readBundledVersion(context: Context): String? {
+    val binary = File(
+        context.noBackupFilesDir,
+        "youtubedl-android/yt-dlp/yt-dlp",
+    )
+    val stamp = "${binary.lastModified()}:${binary.length()}"
+    val prefs = context.getSharedPreferences(UPDATE_PREFS, Context.MODE_PRIVATE)
+    val cachedVersion = prefs.getString(KEY_BUNDLED_VERSION, null)
+    if (prefs.getString(KEY_BUNDLED_VERSION_STAMP, null) == stamp && cachedVersion != null) {
+        return cachedVersion
+    }
+
+    val version = runCatching {
+        val request = YoutubeDLRequest(emptyList<String>()).addOption("--version")
+        YoutubeDL.getInstance()
+            .execute(request)
+            .out
+            .lineSequence()
+            .map { it.trim() }
+            .lastOrNull { it.isNotEmpty() }
+    }.getOrNull()
+    if (version != null) {
+        prefs.edit()
+            .putString(KEY_BUNDLED_VERSION_STAMP, stamp)
+            .putString(KEY_BUNDLED_VERSION, version)
+            .apply()
+    }
+    return version
+}
+
+private const val KEY_BUNDLED_VERSION = "bundledVersion"
+private const val KEY_BUNDLED_VERSION_STAMP = "bundledVersionStamp"
 
 // ---------------------------------------------------------------------------------------------
 // Output publishing: scoped storage does not let the Python process write to public Downloads

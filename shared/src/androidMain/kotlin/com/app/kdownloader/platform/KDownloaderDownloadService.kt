@@ -32,6 +32,8 @@ class KDownloaderDownloadService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
     private var downloadJob: Job? = null
+    private var lastNotifyAt = 0L
+    private var lastNotifiedPercent = -1
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -62,6 +64,8 @@ class KDownloaderDownloadService : Service() {
         startForegroundWithType(notificationFor(null))
 
         downloadJob?.cancel()
+        lastNotifyAt = 0L
+        lastNotifiedPercent = -1
         downloadJob = serviceScope.launch {
             runYtDlpDownload(request).collect { event ->
                 DownloadSession.emit(event)
@@ -76,6 +80,18 @@ class KDownloaderDownloadService : Service() {
     }
 
     private fun updateNotification(event: DownloadEvent) {
+        val now = System.currentTimeMillis()
+        val percent = (event as? DownloadEvent.Progress)
+            ?.fraction
+            ?.let { (it * 100).roundToInt().coerceIn(0, 100) } ?: -1
+        // HLS/DASH sources print one line per fragment: notifying on each would spam the shade
+        // and the binder. Progress percent changes always go through; everything else is
+        // throttled to NOTIFY_INTERVAL_MS (the notification only needs the latest state).
+        val percentChanged = event is DownloadEvent.Progress && percent != lastNotifiedPercent
+        if (!percentChanged && now - lastNotifyAt < NOTIFY_INTERVAL_MS) return
+        lastNotifyAt = now
+        if (percent >= 0) lastNotifiedPercent = percent
+
         val manager = getSystemService(NotificationManager::class.java) ?: return
         manager.notify(NOTIFICATION_ID, notificationFor(event))
     }
@@ -146,6 +162,7 @@ class KDownloaderDownloadService : Service() {
         private const val ACTION_STOP = "com.app.kdownloader.action.STOP_DOWNLOAD"
         private const val NOTIFICATION_ID = 42
         private const val CHANNEL_ID = "kdownloader-downloads"
+        private const val NOTIFY_INTERVAL_MS = 700L
 
         private const val EXTRA_URL = "url"
         private const val EXTRA_OUTPUT = "output"

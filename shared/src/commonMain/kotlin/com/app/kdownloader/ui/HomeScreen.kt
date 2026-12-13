@@ -29,7 +29,11 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
 import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Badge
+import androidx.compose.material3.BadgedBox
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.CircularProgressIndicator
@@ -38,6 +42,10 @@ import androidx.compose.material3.IconButton
 import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.RadioButton
@@ -55,6 +63,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -89,7 +98,11 @@ import com.app.kdownloader.platform.revealInFolder
 import kdownloader.shared.generated.resources.Res
 import kdownloader.shared.generated.resources.icon
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.lifecycle.viewmodel.initializer
+import androidx.lifecycle.viewmodel.viewModelFactory
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import org.jetbrains.compose.resources.decodeToImageBitmap
 import org.jetbrains.compose.resources.painterResource
@@ -97,7 +110,15 @@ import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
-fun KDownloaderScreen(viewModel: KDownloaderViewModel = viewModel()) {
+// An explicit factory is required: reflective ViewModel creation only exists on Android, so
+// desktop/web would crash with "Factory.create(String, CreationExtras) is not implemented".
+fun KDownloaderScreen(
+    viewModel: KDownloaderViewModel = viewModel(
+        factory = viewModelFactory {
+            initializer { KDownloaderViewModel() }
+        },
+    ),
+) {
     val snackbarHostState = remember { SnackbarHostState() }
     val scope = rememberCoroutineScope()
 
@@ -149,11 +170,18 @@ fun KDownloaderScreen(viewModel: KDownloaderViewModel = viewModel()) {
         )
     }
 
-    Box(
+    var selectedTab by rememberSaveable { mutableStateOf(AppTab.Download) }
+
+    BoxWithConstraints(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background),
     ) {
+        // Material 3 adaptive navigation: side rail on wide windows, bottom bar on narrow ones.
+        val wideLayout = maxWidth >= 840.dp
+        val pendingCount = downloads.count {
+            it.status == DownloadStatus.Queued || it.status == DownloadStatus.Running
+        }
         Scaffold(
             containerColor = Color.Transparent,
             contentColor = MaterialTheme.colorScheme.onBackground,
@@ -187,12 +215,65 @@ fun KDownloaderScreen(viewModel: KDownloaderViewModel = viewModel()) {
                 )
             },
             snackbarHost = { SnackbarHost(snackbarHostState) },
+            bottomBar = {
+                if (!wideLayout) {
+                    NavigationBar {
+                        AppTab.entries.forEach { tab ->
+                            NavigationBarItem(
+                                selected = selectedTab == tab,
+                                onClick = { selectedTab = tab },
+                                icon = { AppTabIcon(tab, pendingCount) },
+                                label = { Text(tab.label) },
+                            )
+                        }
+                    }
+                }
+            },
         ) { innerPadding ->
-            Box(
+            Row(
                 modifier = Modifier
                     .fillMaxSize()
                     .padding(innerPadding),
             ) {
+                if (wideLayout) {
+                    NavigationRail {
+                        AppTab.entries.forEach { tab ->
+                            NavigationRailItem(
+                                selected = selectedTab == tab,
+                                onClick = { selectedTab = tab },
+                                icon = { AppTabIcon(tab, pendingCount) },
+                                label = { Text(tab.label) },
+                            )
+                        }
+                    }
+                }
+
+                Box(modifier = Modifier.weight(1f)) {
+                    when (selectedTab) {
+                        AppTab.Queue -> DownloadsQueueTab(
+                            downloads = downloads,
+                            onCancel = { cancelDownload(it) },
+                            onRemove = { removeDownload(it) },
+                            onClearFinished = { clearFinishedDownloads() },
+                            onReveal = { path ->
+                                scope.launch {
+                                    val opened = runCatching { revealInFolder(path) }
+                                        .getOrDefault(false)
+                                    snackbarHostState.showSnackbar(
+                                        if (opened) {
+                                            "Abriendo la carpeta…"
+                                        } else {
+                                            "No se pudo abrir la carpeta del archivo."
+                                        },
+                                    )
+                                }
+                            },
+                        )
+
+                        AppTab.Download -> {
+                Box(
+                    modifier = Modifier.fillMaxSize(),
+                ) {
                 Column(
                     modifier = Modifier
                         .fillMaxSize()
@@ -280,14 +361,14 @@ fun KDownloaderScreen(viewModel: KDownloaderViewModel = viewModel()) {
                                     directory = downloadDirectory,
                                     onDirectoryChange = { downloadDirectory = it },
                                     info = ytDlpInfo,
-                                    isDownloading = downloadState?.inProgress == true,
+                                    queueSize = pendingCount,
                                     onDownload = {
                                         when (selectedType) {
                                             DownloadType.Video -> {
                                                 val video = result.videoOptions
                                                     .getOrNull(selectedVideo)
                                                     ?: result.videoOptions.first()
-                                                startDownload(
+                                                enqueueDownload(
                                                     request = DownloadRequest(
                                                         url = result.url,
                                                         outputDirectory = downloadDirectory,
@@ -301,7 +382,7 @@ fun KDownloaderScreen(viewModel: KDownloaderViewModel = viewModel()) {
                                                 val audio = result.audioOptions
                                                     .getOrNull(selectedAudio)
                                                     ?: result.audioOptions.first()
-                                                startDownload(
+                                                enqueueDownload(
                                                     request = DownloadRequest(
                                                         url = result.url,
                                                         outputDirectory = downloadDirectory,
@@ -316,30 +397,6 @@ fun KDownloaderScreen(viewModel: KDownloaderViewModel = viewModel()) {
                                 )
                             }
 
-                        }
-
-                        // Outside analysis?.let: the card must stay visible (and cancellable)
-                        // while the download runs even if the analysis is cleared or replaced.
-                        downloadState?.let { state ->
-                            Spacer(Modifier.height(16.dp))
-                            DownloadProgressCard(
-                                state = state,
-                                onCancel = { cancelDownload() },
-                                onDismiss = { dismissDownloadState() },
-                                onReveal = { path ->
-                                    scope.launch {
-                                        val opened = runCatching { revealInFolder(path) }
-                                            .getOrDefault(false)
-                                        snackbarHostState.showSnackbar(
-                                            if (opened) {
-                                                "Abriendo la carpeta…"
-                                            } else {
-                                                "No se pudo abrir la carpeta del archivo."
-                                            },
-                                        )
-                                    }
-                                },
-                            )
                         }
 
                         Spacer(Modifier.height(28.dp))
@@ -361,9 +418,32 @@ fun KDownloaderScreen(viewModel: KDownloaderViewModel = viewModel()) {
                         .padding(vertical = 10.dp, horizontal = 2.dp),
                 )
             }
+                        }
+                    }
+                }
+            }
         }
     }
     } // with(viewModel)
+}
+
+private enum class AppTab(val label: String, val glyph: String) {
+    Download("Descargar", "↓"),
+    Queue("Cola", "≡"),
+}
+
+@Composable
+private fun AppTabIcon(tab: AppTab, pendingCount: Int) {
+    val badge = if (tab == AppTab.Queue) pendingCount else 0
+    BadgedBox(
+        badge = {
+            if (badge > 0) {
+                Badge { Text("$badge") }
+            }
+        },
+    ) {
+        Text(tab.glyph, style = MaterialTheme.typography.titleMedium)
+    }
 }
 
 @Composable
@@ -786,10 +866,13 @@ private fun VideoThumbnail(
             return@LaunchedEffect
         }
         loading = true
-        val bytes = withTimeoutOrNull(12_000) {
-            runCatching { fetchImageBytes(thumbnailUrl) }.getOrNull()
+        // Decode on Default: a multi-megapixel thumbnail would otherwise jank the UI thread.
+        bitmap = withContext(Dispatchers.Default) {
+            val bytes = withTimeoutOrNull(12_000) {
+                runCatching { fetchImageBytes(thumbnailUrl) }.getOrNull()
+            }
+            bytes?.let { runCatching { it.decodeToImageBitmap() }.getOrNull() }
         }
-        bitmap = bytes?.let { runCatching { it.decodeToImageBitmap() }.getOrNull() }
         loading = false
     }
 
@@ -1138,12 +1221,16 @@ private fun DownloadActions(
     directory: String,
     onDirectoryChange: (String) -> Unit,
     info: YtDlpInfo?,
-    isDownloading: Boolean,
+    queueSize: Int,
     onDownload: () -> Unit,
 ) {
     val video = result.videoOptions.getOrNull(selectedVideo) ?: result.videoOptions.first()
     val audio = result.audioOptions.getOrNull(selectedAudio) ?: result.audioOptions.first()
-    val buttonLabel = if (isDownloading) "Descargando…" else "Descargar ${type.label.lowercase()}"
+    val buttonLabel = if (queueSize > 0) {
+        "Añadir a la cola"
+    } else {
+        "Descargar ${type.label.lowercase()}"
+    }
 
     Surface(
         modifier = Modifier.fillMaxWidth(),
@@ -1172,16 +1259,23 @@ private fun DownloadActions(
                     onValueChange = onDirectoryChange,
                     modifier = Modifier.fillMaxWidth(),
                     singleLine = true,
-                    enabled = !isDownloading,
                     shape = RoundedCornerShape(10.dp),
                     label = { Text("Carpeta de destino") },
+                )
+            }
+            if (queueSize > 0) {
+                Spacer(Modifier.height(8.dp))
+                Text(
+                    "Se procesará en orden: ya hay $queueSize descarga(s) en la cola.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
             Spacer(Modifier.height(12.dp))
 
             Button(
                 onClick = onDownload,
-                enabled = !isDownloading && info?.available != false,
+                enabled = info?.available != false,
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(48.dp),
@@ -1192,13 +1286,13 @@ private fun DownloadActions(
             }
 
             Spacer(Modifier.height(10.dp))
-            DownloadToolStatus(info = info, isDownloading = isDownloading)
+            DownloadToolStatus(info = info)
         }
     }
 }
 
 @Composable
-private fun DownloadToolStatus(info: YtDlpInfo?, isDownloading: Boolean) {
+private fun DownloadToolStatus(info: YtDlpInfo?) {
     val colors = MaterialTheme.colorScheme
     val problem = info != null &&
         (!info.platformSupported || info.error != null || info.executable == null)
@@ -1222,7 +1316,7 @@ private fun DownloadToolStatus(info: YtDlpInfo?, isDownloading: Boolean) {
         textAlign = TextAlign.Center,
     )
 
-    if (info?.executable != null && !info.ffmpegAvailable && !isDownloading) {
+    if (info?.executable != null && !info.ffmpegAvailable) {
         Spacer(Modifier.height(4.dp))
         Text(
             "Sin ffmpeg solo se descargan archivos combinados y el audio se guarda en su " +
@@ -1234,145 +1328,6 @@ private fun DownloadToolStatus(info: YtDlpInfo?, isDownloading: Boolean) {
         )
     }
 }
-
-@Composable
-private fun DownloadProgressCard(
-    state: DownloadUiState,
-    onCancel: () -> Unit,
-    onDismiss: () -> Unit,
-    onReveal: (String) -> Unit,
-) {
-    val colors = MaterialTheme.colorScheme
-    val accent = when (state.success) {
-        true -> colors.primary
-        false -> colors.error
-        null -> colors.secondary
-    }
-    val logScroll = rememberScrollState()
-    LaunchedEffect(state.log.size) {
-        logScroll.scrollTo(logScroll.maxValue)
-    }
-
-    Surface(
-        modifier = Modifier.fillMaxWidth(),
-        shape = RoundedCornerShape(16.dp),
-        color = colors.surface,
-        shadowElevation = 1.dp,
-        border = BorderStroke(1.dp, accent.copy(alpha = 0.45f)),
-    ) {
-        Column(modifier = Modifier.padding(18.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Box(
-                    modifier = Modifier
-                        .size(34.dp)
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(accent.copy(alpha = 0.14f)),
-                    contentAlignment = Alignment.Center,
-                ) {
-                    Text(
-                        text = when (state.success) {
-                            true -> "✓"
-                            false -> "✕"
-                            null -> "↓"
-                        },
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = accent,
-                    )
-                }
-                Spacer(Modifier.width(10.dp))
-                Column(modifier = Modifier.weight(1f)) {
-                    Text(
-                        state.label,
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        state.detail,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                    )
-                }
-                if (state.inProgress) {
-                    TextButton(onClick = onCancel) { Text("Cancelar") }
-                } else {
-                    TextButton(onClick = onDismiss) { Text("Cerrar") }
-                }
-            }
-
-            if (state.inProgress) {
-                Spacer(Modifier.height(12.dp))
-                val fraction = state.fraction
-                if (fraction != null) {
-                    LinearProgressIndicator(
-                        progress = { fraction },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(50)),
-                    )
-                } else {
-                    LinearProgressIndicator(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(50)),
-                    )
-                }
-            }
-
-            state.outputPath?.let { path ->
-                Spacer(Modifier.height(12.dp))
-                Surface(
-                    color = colors.surfaceVariant.copy(alpha = 0.5f),
-                    shape = RoundedCornerShape(10.dp),
-                ) {
-                    Text(
-                        path,
-                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = colors.onSurfaceVariant,
-                        maxLines = 2,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                }
-                if (state.success == true) {
-                    Spacer(Modifier.height(10.dp))
-                    OutlinedButton(
-                        onClick = { onReveal(path) },
-                        shape = RoundedCornerShape(10.dp),
-                    ) {
-                        Text("Mostrar en carpeta", fontWeight = FontWeight.SemiBold)
-                    }
-                }
-            }
-
-            if (state.log.isNotEmpty()) {
-                Spacer(Modifier.height(12.dp))
-                Surface(
-                    modifier = Modifier.fillMaxWidth(),
-                    shape = RoundedCornerShape(10.dp),
-                    color = colors.surfaceVariant.copy(alpha = 0.35f),
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .heightIn(max = 150.dp)
-                            .verticalScroll(logScroll)
-                            .padding(10.dp),
-                    ) {
-                        Text(
-                            text = state.log.joinToString("\n"),
-                            style = MaterialTheme.typography.bodySmall.copy(
-                                fontFamily = FontFamily.Monospace,
-                            ),
-                            color = colors.onSurfaceVariant,
-                        )
-                    }
-                }
-            }
-        }
-    }
-}
-
 
 @Composable
 private fun DownloadSummary(

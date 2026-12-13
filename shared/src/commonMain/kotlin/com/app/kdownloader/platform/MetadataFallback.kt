@@ -17,10 +17,15 @@ package com.app.kdownloader.platform
 internal suspend fun fetchMetadataWithFallback(
     run: suspend (args: List<String>) -> String?,
 ): VideoMetadata? {
-    val primary = run(metadataOptions())?.let(::parseMetadataOutput)
+    val primaryOutput = run(metadataOptions())
+    // A null output means the process itself failed or timed out; retrying with a different
+    // client list cannot help and would double the wait (up to 2x the metadata timeout).
+    if (primaryOutput == null) return null
+    val primary = parseMetadataOutput(primaryOutput)
     if (primary != null && primary.hasVideoStreams()) return primary
 
-    val fallback = run(metadataOptions(YOUTUBE_FALLBACK_CLIENT_ARGS))?.let(::parseMetadataOutput)
+    val fallbackOutput = run(metadataOptions(YOUTUBE_FALLBACK_CLIENT_ARGS)) ?: return primary
+    val fallback = parseMetadataOutput(fallbackOutput)
     if (fallback == null) return primary
     if (!fallback.hasVideoStreams()) return primary ?: fallback
 

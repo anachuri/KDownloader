@@ -26,22 +26,23 @@ class MetadataFallbackTest {
             "$FORMATS_PREFIX[{\"vcodec\":\"none\",\"acodec\":\"none\",\"height\":90}]"
 
     @Test
-    fun returnsNullWhenBothPassesFail() = runBlocking {
+    fun doesNotRetryWhenTheProcessProducesNoOutput() = runBlocking {
         var calls = 0
 
         val metadata = fetchMetadataWithFallback { calls++; null }
 
         assertNull(metadata)
-        assertEquals(2, calls, "the fallback pass should still be attempted")
+        assertEquals(1, calls, "a dead process cannot be fixed by different client args")
     }
 
     @Test
-    fun returnsTheFallbackWhenThePrimaryPassFails() = runBlocking {
+    fun returnsTheFallbackWhenThePrimaryPassHasNoUsableOutput() = runBlocking {
         val calls = mutableListOf<List<String>>()
 
         val metadata = fetchMetadataWithFallback { args ->
             calls += args
-            if (calls.size == 1) null else primaryVideo
+            // yt-dlp ran but printed only an error line: stdout exists, metadata does not.
+            if (calls.size == 1) "ERROR: unable to extract" else primaryVideo
         }
 
         assertEquals(2, calls.size)

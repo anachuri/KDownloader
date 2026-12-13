@@ -1,6 +1,7 @@
 package com.app.kdownloader.ui
 
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.lifecycle.ViewModel
@@ -20,7 +21,6 @@ import com.app.kdownloader.platform.supportsYtDlpDownloads
 import com.app.kdownloader.platform.ytDlpDownload
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.launch
 
@@ -30,16 +30,62 @@ enum class DownloadType(val label: String, val glyph: String) {
     Audio("Audio", "♪"),
 }
 
-/** UI state for the running/recent yt-dlp download. */
+enum class DownloadStatus { Queued, Running, Completed, Failed, Cancelled }
+
+/** UI state for one queued/running/recent yt-dlp download. */
 data class DownloadUiState(
     val label: String,
-    val inProgress: Boolean,
+    val status: DownloadStatus,
     val fraction: Float?,
     val detail: String,
     val log: List<String>,
     val success: Boolean? = null,
     val outputPath: String? = null,
 )
+
+/**
+ * One entry of the download queue. Each field is its own Compose snapshot state so a progress
+ * tick only recomposes the readers of [fraction]/[detail]/[log] (the queue card), never the
+ * badge counter or the download tab that only reads [status].
+ */
+class QueuedDownload internal constructor(
+    val id: Long,
+    val request: DownloadRequest,
+    val label: String,
+) {
+    var status by mutableStateOf(DownloadStatus.Queued)
+        private set
+    var fraction by mutableStateOf<Float?>(null)
+        private set
+    var detail by mutableStateOf("En cola")
+        private set
+    var log by mutableStateOf<List<String>>(emptyList())
+        private set
+    var success by mutableStateOf<Boolean?>(null)
+        private set
+    var outputPath by mutableStateOf<String?>(null)
+        private set
+
+    internal fun updateState(transform: (DownloadUiState) -> DownloadUiState) {
+        val next = transform(currentUiState())
+        status = next.status
+        fraction = next.fraction
+        detail = next.detail
+        log = next.log
+        success = next.success
+        outputPath = next.outputPath
+    }
+
+    private fun currentUiState(): DownloadUiState = DownloadUiState(
+        label = label,
+        status = status,
+        fraction = fraction,
+        detail = detail,
+        log = log,
+        success = success,
+        outputPath = outputPath,
+    )
+}
 
 /**
  * Owns the analysis and download state so it survives configuration changes and Activity
@@ -61,8 +107,14 @@ class KDownloaderViewModel : ViewModel() {
 
     var ytDlpInfo by mutableStateOf<YtDlpInfo?>(null)
     var downloadDirectory by mutableStateOf("")
-    var downloadState by mutableStateOf<DownloadUiState?>(null)
-    var downloadJob by mutableStateOf<Job?>(null)
+
+    /** Download queue, oldest first. Only the head item runs at a time (the Android
+     *  foreground service and the desktop flow are both single-download). */
+    val downloads = mutableStateListOf<QueuedDownload>()
+
+    private var nextDownloadId = 0L
+    private var queueActive = false
+
     var analysisJob by mutableStateOf<Job?>(null)
 
     /** One-shot snackbar text; the screen consumes and clears it. */
@@ -86,6 +138,7 @@ class KDownloaderViewModel : ViewModel() {
         url = ""
         analysis = null
         error = null
+        isLoading = false
         loadingFormats = false
     }
 
@@ -110,7 +163,6 @@ class KDownloaderViewModel : ViewModel() {
         analysis = null
         loadingFormats = false
         analysisJob = viewModelScope.launch {
-            delay(850)
             val result = analyzeLink(trimmed)
             isLoading = false
             if (result == null) {
@@ -146,36 +198,52 @@ class KDownloaderViewModel : ViewModel() {
         }
     }
 
-    fun startDownload(request: DownloadRequest, label: String) {
+    /** Adds a download to the queue; it starts as soon as the previous one finishes. */
+    fun enqueueDownload(request: DownloadRequest, label: String) {
         if (!supportsYtDlpDownloads) {
             snackbarMessage = YT_DLP_UNSUPPORTED_MESSAGE
             return
         }
-        if (downloadJob?.isActive == true) return
+        downloads += QueuedDownload(id = nextDownloadId++, request = request, label = label)
+        pumpDownloadQueue()
+    }
 
-        downloadState = DownloadUiState(
-            label = label,
-            inProgress = true,
-            fraction = null,
-            detail = "Iniciando yt-dlp…",
-            log = emptyList(),
-        )
-        downloadJob = viewModelScope.launch {
+    private fun pumpDownloadQueue() {
+        if (queueActive) return
+        val next = downloads.firstOrNull { it.status == DownloadStatus.Queued } ?: return
+        queueActive = true
+        next.updateState {
+            it.copy(
+                status = DownloadStatus.Running,
+                detail = "Iniciando yt-dlp…",
+            )
+        }
+        runningJobs[next.id] = viewModelScope.launch {
             try {
-                ytDlpDownload(request).collect { event ->
+                ytDlpDownload(next.request).collect { event ->
                     when (event) {
-                        is DownloadEvent.Progress -> downloadState = downloadState?.copy(
-                            fraction = event.fraction,
-                            detail = describeProgress(event),
-                        )
+                        is DownloadEvent.Progress -> next.updateState { state ->
+                            state.copy(
+                                fraction = event.fraction,
+                                detail = describeProgress(event),
+                            )
+                        }
 
-                        is DownloadEvent.Log -> downloadState = downloadState?.let { state ->
+                        is DownloadEvent.Log -> next.updateState { state ->
                             state.copy(log = (state.log + event.line).takeLast(60))
                         }
 
-                        is DownloadEvent.Finished -> downloadState = downloadState?.let { state ->
+                        is DownloadEvent.Finished -> next.updateState { state ->
                             state.copy(
-                                inProgress = false,
+                                // A download the user already cancelled must not flip back to
+                                // Completed/Failed when the process reports its final event.
+                                status = if (state.status == DownloadStatus.Cancelled) {
+                                    DownloadStatus.Cancelled
+                                } else if (event.success) {
+                                    DownloadStatus.Completed
+                                } else {
+                                    DownloadStatus.Failed
+                                },
                                 fraction = if (event.success) 1f else state.fraction,
                                 detail = event.message,
                                 success = event.success,
@@ -187,27 +255,64 @@ class KDownloaderViewModel : ViewModel() {
             } catch (cancellation: CancellationException) {
                 throw cancellation
             } catch (error: Exception) {
-                downloadState = downloadState?.copy(
-                    inProgress = false,
-                    success = false,
-                    detail = "Error inesperado al descargar: ${error.message ?: error::class.simpleName}",
-                )
+                next.updateState {
+                    it.copy(
+                        status = DownloadStatus.Failed,
+                        detail = "Error inesperado al descargar: " +
+                            (error.message ?: error::class.simpleName),
+                        success = false,
+                    )
+                }
+            } finally {
+                runningJobs.remove(next.id)
+                queueActive = false
+                pumpDownloadQueue()
             }
         }
     }
 
-    fun cancelDownload() {
-        downloadJob?.cancel()
-        downloadJob = null
-        downloadState = downloadState?.copy(
-            inProgress = false,
-            success = false,
-            detail = "Descarga cancelada por el usuario.",
-        )
+    private val runningJobs = mutableMapOf<Long, Job>()
+
+    fun cancelDownload(id: Long) {
+        val item = downloads.firstOrNull { it.id == id } ?: return
+        when (item.status) {
+            DownloadStatus.Queued -> item.updateState {
+                it.copy(
+                    status = DownloadStatus.Cancelled,
+                    detail = "Descarga cancelada por el usuario.",
+                )
+            }
+
+            DownloadStatus.Running -> {
+                // Cancelling the collector sends ACTION_STOP to the Android service / kills the
+                // desktop child process through the flow's own watcher; the finally block then
+                // starts the next queued item.
+                runningJobs[id]?.cancel()
+                item.updateState {
+                    it.copy(
+                        status = DownloadStatus.Cancelled,
+                        detail = "Descarga cancelada por el usuario.",
+                        success = false,
+                    )
+                }
+            }
+
+            else -> Unit
+        }
     }
 
-    fun dismissDownloadState() {
-        downloadState = null
+    fun removeDownload(id: Long) {
+        val item = downloads.firstOrNull { it.id == id } ?: return
+        if (item.status == DownloadStatus.Running) cancelDownload(id)
+        runningJobs.remove(id)
+        downloads.remove(item)
+    }
+
+    /** Removes every finished entry (completed, failed or cancelled), keeping the queue tidy. */
+    fun clearFinishedDownloads() {
+        downloads.removeAll {
+            it.status != DownloadStatus.Queued && it.status != DownloadStatus.Running
+        }
     }
 
     fun consumeSnackbar() {

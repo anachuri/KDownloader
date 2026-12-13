@@ -1,5 +1,6 @@
 package com.app.kdownloader.platform
 
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
@@ -28,10 +29,18 @@ actual fun defaultDownloadDirectory(): String {
     return File(if (downloads.isDirectory) downloads else File(home), "KDownloader").absolutePath
 }
 
+/** Probing spawns yt-dlp/ffmpeg processes; the result cannot change within a process lifetime. */
+@Volatile
+private var cachedProbe: YtDlpInfo? = null
+
 actual suspend fun probeYtDlp(): YtDlpInfo = withContext(Dispatchers.IO) {
+    cachedProbe?.let { return@withContext it }
+
     // Desktop installers ship a verified yt-dlp; keep it current without requiring the user to
     // install anything. The check is throttled and every failure falls back to the bundled copy.
-    refreshManagedYtDlp()
+    // It runs detached: the update can take up to 30 s and must not hold the status line; the
+    // 24 h stamp on disk already prevents repeat attempts.
+    CoroutineScope(Dispatchers.IO).launch { refreshManagedYtDlp() }
 
     val executable = resolveYtDlp()
     YtDlpInfo(
@@ -45,7 +54,7 @@ actual suspend fun probeYtDlp(): YtDlpInfo = withContext(Dispatchers.IO) {
         } else {
             null
         },
-    )
+    ).also { cachedProbe = it }
 }
 
 private const val METADATA_TIMEOUT_SECONDS = 20L
