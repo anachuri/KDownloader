@@ -318,6 +318,32 @@ class YtDlpJvmTest {
     }
 
     @Test
+    fun managedCopyOriginRules() {
+        // Updater-written and marker-less legacy copies are never downgraded by the installer.
+        assertTrue(shouldKeepManagedCopy("upstream", bundledExists = true) { false })
+        assertTrue(shouldKeepManagedCopy(null, bundledExists = true) { false })
+        // Bundled copies survive without hashing when there is nothing to compare against.
+        assertTrue(shouldKeepManagedCopy("bundled", bundledExists = false) { error("must not hash") })
+        assertTrue(shouldKeepManagedCopy("bundled", bundledExists = true) { true })
+        assertFalse(shouldKeepManagedCopy("bundled", bundledExists = true) { false })
+    }
+
+    @Test
+    fun parsesSha256EntryFromReleaseSums() {
+        val sums = """
+            0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef  yt-dlp
+            fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210 *yt-dlp_macos
+        """.trimIndent()
+
+        assertEquals(
+            "fedcba9876543210fedcba9876543210fedcba9876543210fedcba9876543210",
+            sha256EntryFor(sums, "yt-dlp_macos"),
+        )
+        assertNull(sha256EntryFor(sums, "yt-dlp.exe"))
+        assertNull(sha256EntryFor("not a sums file", "yt-dlp"))
+    }
+
+    @Test
     fun fallsBackWhenNothingWasCaptured() {
         assertEquals(YT_DLP_UNKNOWN_FAILURE, describeYtDlpFailure(emptyList(), null))
         assertEquals("exit code 9", describeYtDlpFailure(emptyList(), "exit code 9"))

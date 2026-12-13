@@ -16,6 +16,7 @@ import java.io.InputStream
 import java.io.InputStreamReader
 import java.net.HttpURLConnection
 import java.net.URI
+import java.nio.file.Files
 import java.security.MessageDigest
 import java.util.concurrent.TimeUnit
 
@@ -53,7 +54,8 @@ actual suspend fun fetchVideoMetadata(url: String): VideoMetadata? = withContext
     val executable = resolveYtDlp() ?: return@withContext null
 
     fetchMetadataWithFallback { args ->
-        runMetadataProcess(executable, args + url)
+        // "--" ends option parsing so a URL starting with '-' can never be read as a flag.
+        runMetadataProcess(executable, args + "--" + url)
     }
 }
 
@@ -235,6 +237,8 @@ internal fun buildYtDlpArgs(
         outputDirectory = File(request.outputDirectory).absolutePath,
     )
     addAll(buildYtDlpOptions(absoluteOutput, ffmpegAvailable, ffmpegLocation))
+    // "--" ends option parsing: a URL that starts with '-' must never be read as a flag.
+    add("--")
     add(request.url)
 }
 
@@ -334,6 +338,18 @@ private fun sameContent(a: File, b: File): Boolean {
 }
 
 /**
+ * Whether an existing managed copy wins over the bundled installer binary. Updater-written
+ * (`upstream`) and marker-less legacy copies are never downgraded; `bundled` copies only survive
+ * while they match the installer or no bundled binary exists. [sameAsBundled] must be lazy: it
+ * hashes both files.
+ */
+internal fun shouldKeepManagedCopy(
+    origin: String?,
+    bundledExists: Boolean,
+    sameAsBundled: () -> Boolean,
+): Boolean = origin != ORIGIN_BUNDLED || !bundledExists || sameAsBundled()
+
+/**
  * Returns an executable copy of a bundled tool.
  *
  * `jpackage`/Compose copy `appResourcesRootDir` without the Unix executable bit, and installed
@@ -351,7 +367,10 @@ private fun ensureExecutableCopy(name: String): File? {
     val bundled = bundledTool(name)
     if (managed != null) {
         val origin = runCatching { originMarker(managed).readText().trim() }.getOrNull()
-        if (origin != ORIGIN_BUNDLED || bundled == null || sameContent(managed, bundled)) {
+        if (shouldKeepManagedCopy(origin, bundled != null) {
+                bundled?.let { sameContent(managed, it) } ?: false
+            }
+        ) {
             return managed
         }
         // Bundled-origin copy whose installer changed: fall through and recopy below.
@@ -471,7 +490,11 @@ private fun updateManagedYtDlp() {
         System.getProperty("os.name").orEmpty(),
         System.getProperty("os.arch").orEmpty(),
     ) ?: return
-    val expected = fetchExpectedSha256(latest, asset) ?: return
+    val sumsText = fetchReleaseSums(latest) ?: return
+    val expected = sha256EntryFor(sumsText, asset) ?: return
+    // When gpg is installed the detached signature is checked too; a definitive bad signature
+    // aborts the update while any infrastructure problem degrades to checksum-only.
+    if (!ytDlpSignatureValid(latest, sumsText)) return
 
     val directory = toolsDataDirectory().apply { mkdirs() }
     val target = File(directory, ytDlpExecutableName())
@@ -505,15 +528,92 @@ private fun latestYtDlpVersion(): String? = runCatching {
     }
 }.getOrNull()
 
-private fun fetchExpectedSha256(version: String, asset: String): String? = runCatching {
+private fun fetchReleaseSums(version: String): String? = runCatching {
     fetchText("$YTDLP_DOWNLOAD_BASE/$version/SHA2-256SUMS")
-        .lineSequence()
+}.getOrNull()
+
+internal fun sha256EntryFor(sumsText: String, asset: String): String? =
+    sumsText.lineSequence()
         .map { it.trim() }
         .firstOrNull { line -> line.substringAfterLast(' ').trimStart('*') == asset }
         ?.substringBefore(' ')
         ?.trim()
         ?.takeIf { it.length == 64 }
-}.getOrNull()
+
+/**
+ * yt-dlp release signing key, embedded verbatim from `public.key` in yt-dlp/yt-dlp so the trust
+ * anchor cannot be swapped at runtime the way a downloaded key could.
+ */
+private const val YTDLP_SIGNING_KEY = """-----BEGIN PGP PUBLIC KEY BLOCK-----
+mQINBGP78C4BEAD0rF9zjGPAt0thlt5C1ebzccAVX7Nb1v+eqQjk+WEZdTETVCg3
+WAM5ngArlHdm/fZqzUgO+pAYrB60GKeg7ffUDf+S0XFKEZdeRLYeAaqqKhSibVal
+DjvOBOztu3W607HLETQAqA7wTPuIt2WqmpL60NIcyr27LxqmgdN3mNvZ2iLO+bP0
+nKR/C+PgE9H4ytywDa12zMx6PmZCnVOOOu6XZEFmdUxxdQ9fFDqd9LcBKY2LDOcS
+Yo1saY0YWiZWHtzVoZu1kOzjnS5Fjq/yBHJLImDH7pNxHm7s/PnaurpmQFtDFruk
+t+2lhDnpKUmGr/I/3IHqH/X+9nPoS4uiqQ5HpblB8BK+4WfpaiEg75LnvuOPfZIP
+KYyXa/0A7QojMwgOrD88ozT+VCkKkkJ+ijXZ7gHNjmcBaUdKK7fDIEOYI63Lyc6Q
+WkGQTigFffSUXWHDCO9aXNhP3ejqFWgGMtCUsrbkcJkWuWY7q5ARy/05HbSM3K4D
+U9eqtnxmiV1WQ8nXuI9JgJQRvh5PTkny5LtxqzcmqvWO9TjHBbrs14BPEO9fcXxK
+L/CFBbzXDSvvAgArdqqlMoncQ/yicTlfL6qzJ8EKFiqW14QMTdAn6SuuZTodXCTi
+InwoT7WjjuFPKKdvfH1GP4bnqdzTnzLxCSDIEtfyfPsIX+9GI7Jkk/zZjQARAQAB
+tDdTaW1vbiBTYXdpY2tpICh5dC1kbHAgc2lnbmluZyBrZXkpIDxjb250YWN0QGdy
+dWI0ay54eXo+iQJOBBMBCgA4FiEErAy75oSNaoc0ZK9OV89lkztadYEFAmP78C4C
+GwMFCwkIBwIGFQoJCAsCBBYCAwECHgECF4AACgkQV89lkztadYEVqQ//cW7TxhXg
+7Xbh2EZQzXml0egn6j8QaV9KzGragMiShrlvTO2zXfLXqyizrFP4AspgjSn/4NrI
+8mluom+Yi+qr7DXT4BjQqIM9y3AjwZPdywe912Lxcw52NNoPZCm24I9T7ySc8lmR
+FQvZC0w4H/VTNj/2lgJ1dwMflpwvNRiWa5YzcFGlCUeDIPskLx9++AJE+xwU3LYm
+jQQsPBqpHHiTBEJzMLl+rfd9Fg4N+QNzpFkTDW3EPerLuvJniSBBwZthqxeAtw4M
+UiAXh6JvCc2hJkKCoygRfM281MeolvmsGNyQm+axlB0vyldiPP6BnaRgZlx+l6MU
+cPqgHblb7RW5j9lfr6OYL7SceBIHNv0CFrt1OnkGo/tVMwcs8LH3Ae4a7UJlIceL
+V54aRxSsZU7w4iX+PB79BWkEsQzwKrUuJVOeL4UDwWajp75OFaUqbS/slDDVXvK5
+OIeuth3mA/adjdvgjPxhRQjA3l69rRWIJDrqBSHldmRsnX6cvXTDy8wSXZgy51lP
+m4IVLHnCy9m4SaGGoAsfTZS0cC9FgjUIyTyrq9M67wOMpUxnuB0aRZgJE1DsI23E
+qdvcSNVlO+39xM/KPWUEh6b83wMn88QeW+DCVGWACQq5N3YdPnAJa50617fGbY6I
+gXIoRHXkDqe23PZ/jURYCv0sjVtjPoVC+bg=
+=bJkn
+-----END PGP PUBLIC KEY BLOCK-----
+"""
+
+/**
+ * Verifies `SHA2-256SUMS.sig` against [sumsText] in an isolated GNUPGHOME seeded with the pinned
+ * [YTDLP_SIGNING_KEY]. Returns `false` only on a definitive bad signature; a missing `gpg`, a
+ * failed key import or a network error all degrade to checksum-only verification.
+ */
+private fun ytDlpSignatureValid(version: String, sumsText: String): Boolean {
+    if (!executableRuns("gpg", "--version")) return true
+    val home = runCatching {
+        Files.createTempDirectory("kdownloader-gpg").toFile()
+    }.getOrNull() ?: return true
+    return try {
+        val sums = File(home, "SHA2-256SUMS").apply { writeText(sumsText) }
+        val signature = File(home, "SHA2-256SUMS.sig")
+        val key = File(home, "public.key").apply { writeText(YTDLP_SIGNING_KEY) }
+        runCatching {
+            downloadTo("$YTDLP_DOWNLOAD_BASE/$version/SHA2-256SUMS.sig", signature)
+        }.getOrNull() ?: return true
+        if (!runGpg(home, "--import", key.absolutePath)) return true
+        runGpg(home, "--verify", signature.absolutePath, sums.absolutePath)
+    } catch (_: Exception) {
+        true
+    } finally {
+        home.deleteRecursively()
+    }
+}
+
+private fun runGpg(home: File, vararg args: String): Boolean = runCatching {
+    val command = listOf("gpg", "--homedir", home.absolutePath, "--batch", "--yes") + args
+    val process = ProcessBuilder(command).redirectErrorStream(true).start()
+    process.outputStream.close()
+    val drainer = drainProcess(process)
+    val finished = process.waitFor(15, TimeUnit.SECONDS)
+    if (!finished) {
+        process.destroyForcibly()
+        false
+    } else {
+        drainer.join(1_000)
+        process.exitValue() == 0
+    }
+}.getOrDefault(false)
 
 private fun fetchText(url: String): String {
     val connection = openConnection(url)

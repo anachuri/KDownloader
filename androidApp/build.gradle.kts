@@ -7,7 +7,7 @@ plugins {
 }
 
 // Release metadata can be overridden from CI or the command line:
-//   ./gradlew :androidApp:assembleRelease -Pkdownloader.version=1.2.3 -Pkdownloader.versionCode=10203
+//   ./gradlew :androidApp:assembleRelease -Pkdownloader.version=1.2.3 -Pkdownloader.versionCode=1002003
 val appVersionName = providers.gradleProperty("kdownloader.version").getOrElse("1.0")
 val appVersionCode = providers.gradleProperty("kdownloader.versionCode").map { it.toInt() }.getOrElse(1)
 

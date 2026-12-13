@@ -63,7 +63,9 @@ jobs:
           PATCH="${PATCH//[^0-9]/}"; PATCH="${PATCH:-0}"; PATCH=$((10#$PATCH))
 
           PACKAGE_VERSION="$MAJOR.$MINOR.$PATCH"
-          VERSION_CODE=$((MAJOR * 10000 + MINOR * 100 + PATCH))
+          # major*1e6 + minor*1e3 + patch: sin colisiones hasta minor/patch 999
+          # (el esquema anterior major*10000+minor*100+patch colisionaba con minor>=100).
+          VERSION_CODE=$((MAJOR * 1000000 + MINOR * 1000 + PATCH))
           if [ "$VERSION_CODE" -lt 1 ] || [ "$VERSION_CODE" -gt 2100000000 ]; then
             echo "::error::versionCode fuera de rango ($VERSION_CODE). Usa versiones tipo 1.2.3."
             exit 1

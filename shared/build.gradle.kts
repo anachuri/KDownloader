@@ -56,7 +56,9 @@ kotlin {
     sourceSets {
         androidMain.dependencies {
             implementation(libs.compose.uiToolingPreview)
-            implementation(libs.compose.uiTooling)
+            // compose.uiTooling is deliberately absent: nothing in shared references it, and the
+            // app module already carries it as debugImplementation for @Preview rendering, so it
+            // stays out of release APKs.
             implementation(libs.youtubedl.android.library)
             implementation(libs.youtubedl.android.ffmpeg)
         }
@@ -84,6 +86,5 @@ kotlin {
     }
 }
 
-dependencies {
-    androidRuntimeClasspath(libs.compose.uiTooling)
-}
+// compose.uiTooling only exists so Android Studio can render @Preview panels; :androidApp keeps
+// it as debugImplementation. Adding it here would ship it inside release APKs for no benefit.

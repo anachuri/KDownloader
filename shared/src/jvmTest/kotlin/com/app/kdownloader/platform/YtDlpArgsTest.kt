@@ -33,6 +33,15 @@ class YtDlpArgsTest {
     }
 
     @Test
+    fun separatesOptionsFromTheUrl() {
+        val args = buildYtDlpArgs("yt-dlp", base, ffmpegAvailable = true)
+
+        // "--" ends option parsing so a URL starting with '-' cannot be read as a flag.
+        assertEquals("--", args[args.lastIndex - 1])
+        assertTrue(args.indexOf("--") > args.indexOf("--format"))
+    }
+
+    @Test
     fun resolvesRelativeOutputDirectoriesToAbsolutePaths() {
         val args = buildYtDlpArgs("yt-dlp", base, ffmpegAvailable = true)
 
